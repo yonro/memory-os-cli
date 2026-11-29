@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "xmemo",
+  "version": "0.4.193",
+  "description": "Persistent, user-owned memory for AI agents: recall project context, remember durable knowledge, and resume work across sessions through XMemo MCP.",
+  "author": {
+    "name": "yonro",
+    "url": "https://github.com/yonro"
+  },
+  "homepage": "https://xmemo.dev/product/mcp",
+  "repository": "https://github.com/yonro/memory-os-cli",
+  "license": "MIT",
+  "keywords": [
+    "xmemo",
+    "persistent-memory",
+    "agent-memory",
+    "memory-os",
+    "mcp",
+    "ai-agents",
+    "copilot",
+    "productivity",
+    "privacy"
+  ]
+}

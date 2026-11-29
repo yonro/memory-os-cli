@@ -20,6 +20,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - run: npm run plugin:check
       - run: npm test
       - run: npm run pack:dry-run
       - name: Build standalone @xmemo/skill npm package

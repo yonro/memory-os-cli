@@ -136,6 +136,7 @@ export async function checkReleaseVersion(args = process.argv.slice(2)) {
   const packageLock = await readJson('package-lock.json');
   const server = await readJson('server.json');
   const marketplace = await readJson('lhm.plugin.json');
+  const agentPlugin = await readJson('plugins/xmemo/plugin.json');
   const npmPackage = server.packages?.find((item) => item.identifier === packageJson.name);
 
   const cliVersion = packageJson.version;
@@ -143,7 +144,8 @@ export async function checkReleaseVersion(args = process.argv.slice(2)) {
   const cliMismatches = [
     ['package-lock.json', packageLock.version],
     ['package-lock.json packages[""].version', packageLock.packages?.['']?.version],
-    ['server.json npm package', npmPackage?.version]
+    ['server.json npm package', npmPackage?.version],
+    ['plugins/xmemo/plugin.json', agentPlugin.version]
   ].filter(([, version]) => version !== cliVersion);
   const registryMismatches = [
     ['lhm.plugin.json', marketplace.version]

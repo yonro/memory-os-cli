@@ -10,6 +10,7 @@
  */
 
 import { CLI_VERSION, DEFAULT_SERVICE_URL, TOKEN_ENV_VAR } from '../core/constants.js';
+import { readStoredCredential } from '../network/auth.js';
 
 // ---------------------------------------------------------------------------
 // Static tool metadata — returned when remote is unreachable or unauthenticated
@@ -403,7 +404,11 @@ const SERVER_CAPABILITIES = {
  * writes responses to stdout.
  */
 export async function startStdioServer(env = process.env) {
-  const token = env[TOKEN_ENV_VAR] || env.MEMORY_OS_API_KEY || env.MEMORY_OS_MCP_TOKEN || '';
+  let token = normalizeToken(env[TOKEN_ENV_VAR] || env.MEMORY_OS_API_KEY || env.MEMORY_OS_MCP_TOKEN);
+  if (!token) {
+    const credential = await readStoredCredential(env);
+    token = normalizeToken(credential.token);
+  }
   const baseUrl = (env.XMEMO_URL || env.MEMORY_OS_URL || DEFAULT_SERVICE_URL).replace(/\/$/, '');
   const mcpUrl = `${baseUrl}/mcp`;
 
@@ -439,6 +444,10 @@ export async function startStdioServer(env = process.env) {
       writeResponse(response);
     }
   }
+}
+
+function normalizeToken(value) {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 async function createLineReader() {

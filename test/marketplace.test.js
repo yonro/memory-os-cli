@@ -37,6 +37,11 @@ test('LobeHub manifest uses the dedicated MCP server and mirrors its catalog', a
       'X-Memory-OS-Device-Label'
     ]
   );
+  const authorizationHeader = serverJson.remotes[0].headers[0];
+  assert.equal(authorizationHeader.isRequired, false);
+  assert.equal(authorizationHeader.isSecret, true);
+  assert.match(authorizationHeader.description, /OAuth 2\.1/i);
+  assert.match(authorizationHeader.description, /optional/i);
 
   const npmDeployment = manifest.deploymentOptions.find(
     (option) => option.installationMethod === 'npm'

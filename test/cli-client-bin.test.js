@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,11 +23,7 @@ function findNpmCli() {
   ].filter(Boolean);
 
   for (const candidate of npmCandidates) {
-    try {
-      if (candidate.endsWith('.js')) {
-        return candidate;
-      }
-    } catch {}
+    if (candidate.endsWith('.js') && existsSync(candidate)) return candidate;
   }
   return null;
 }

@@ -15,6 +15,7 @@
     "docs/assets",
     "scripts",
     "!scripts/build-skill-npm-package.mjs",
+    "!scripts/check-agent-plugin.mjs",
     "src",
     "README.md",
     "README_CN.md",
@@ -23,9 +24,10 @@
   "scripts": {
     "lint": "node scripts/check-js.mjs",
     "test": "node scripts/run-tests.mjs",
+    "plugin:check": "node scripts/check-agent-plugin.mjs",
     "pack:dry-run": "npm pack --dry-run",
     "release:check": "node scripts/check-release-version.mjs",
-    "prepublishOnly": "npm run release:check && npm run lint && npm test && npm run pack:dry-run"
+    "prepublishOnly": "npm run release:check && npm run plugin:check && npm run lint && npm test && npm run pack:dry-run"
   },
   "engines": {
     "node": ">=20.0.0"
