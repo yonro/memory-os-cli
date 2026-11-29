@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -401,6 +403,72 @@ test('authenticated stdio tools/list prefers remote definitions over static fall
   }
 });
 
+test('stdio uses an isolated stored credential when env tokens are unset and env tokens still win', async () => {
+  const http = await import('node:http');
+  const authorizationHeaders = [];
+  const remoteTool = {
+    name: 'stored_credential_tool',
+    description: 'Confirms the authenticated transport selected a token source',
+    inputSchema: { type: 'object', properties: {} }
+  };
+
+  const server = http.createServer((req, res) => {
+    authorizationHeaders.push(req.headers.authorization);
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      if (parsed.id === '__probe__') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: '__probe__',
+          result: { protocolVersion: '2024-11-05', serverInfo: { name: 'mock-xmemo' } }
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: parsed.id,
+        result: { tools: [remoteTool] }
+      }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const mockUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const storedResponse = await callStdio(
+      [{ jsonrpc: '2.0', id: 7, method: 'tools/list', params: {} }],
+      { XMEMO_URL: mockUrl },
+      { storedToken: 'stored-test-token' }
+    );
+    assert.deepEqual(storedResponse[0].result.tools, [remoteTool]);
+    assert.deepEqual(authorizationHeaders.slice(0, 2), [
+      'Bearer stored-test-token',
+      'Bearer stored-test-token'
+    ]);
+
+    authorizationHeaders.length = 0;
+    const environmentResponse = await callStdio(
+      [{ jsonrpc: '2.0', id: 8, method: 'tools/list', params: {} }],
+      { XMEMO_KEY: 'environment-test-token', XMEMO_URL: mockUrl },
+      { storedToken: 'stored-test-token' }
+    );
+    assert.deepEqual(environmentResponse[0].result.tools, [remoteTool]);
+    assert.deepEqual(authorizationHeaders, [
+      'Bearer environment-test-token',
+      'Bearer environment-test-token'
+    ]);
+  } finally {
+    server.close();
+  }
+});
+
 async function callStdioToolsList() {
   const [response] = await callStdio([
     { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
@@ -408,43 +476,64 @@ async function callStdioToolsList() {
   return response;
 }
 
-async function callStdio(requests, envOverrides = {}) {
-  const child = spawn(process.execPath, [path.join(root, 'bin', 'mcp-stdio.js')], {
-    cwd: root,
-    env: {
-      ...process.env,
-      XMEMO_KEY: '',
-      MEMORY_OS_API_KEY: '',
-      MEMORY_OS_MCP_TOKEN: '',
-      ...envOverrides
-    },
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => {
-    stdout += chunk;
-  });
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk;
-  });
-
-  for (const request of requests) {
-    child.stdin.write(`${JSON.stringify(request)}\n`);
+async function callStdio(requests, envOverrides = {}, { storedToken = null } = {}) {
+  const isolatedHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-mcp-stdio-'));
+  const configHome = path.join(isolatedHome, 'config');
+  await fs.mkdir(configHome, { recursive: true });
+  if (storedToken) {
+    await fs.writeFile(path.join(configHome, 'credentials.json'), JSON.stringify({
+      token: storedToken,
+      storage: 'plaintext-user-file',
+      encryption: 'none',
+      plaintextStorageConsent: true
+    }), 'utf8');
   }
-  child.stdin.end();
 
-  const code = await new Promise((resolve) => {
-    child.on('close', resolve);
-  });
-  assert.equal(code, 0, stderr);
+  try {
+    const child = spawn(process.execPath, [path.join(root, 'bin', 'mcp-stdio.js')], {
+      cwd: root,
+      env: {
+        ...process.env,
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+        XDG_CONFIG_HOME: path.join(isolatedHome, '.config'),
+        XMEMO_CONFIG_HOME: configHome,
+        XMEMO_KEY: '',
+        MEMORY_OS_API_KEY: '',
+        MEMORY_OS_MCP_TOKEN: '',
+        ...envOverrides
+      },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
 
-  const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
-  assert.equal(lines.length, requests.length, stdout);
-  return lines.map((line) => JSON.parse(line));
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+
+    for (const request of requests) {
+      child.stdin.write(`${JSON.stringify(request)}\n`);
+    }
+    child.stdin.end();
+
+    const code = await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', resolve);
+    });
+    assert.equal(code, 0, stderr);
+
+    const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
+    assert.equal(lines.length, requests.length, stdout);
+    return lines.map((line) => JSON.parse(line));
+  } finally {
+    await fs.rm(isolatedHome, { recursive: true, force: true });
+  }
 }
 
 function escapeRegExp(value) {

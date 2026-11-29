@@ -16,8 +16,8 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer token issued by XMemo; send as an Authorization Bearer value.",
-          "isRequired": true,
+          "description": "Optional Bearer token for static-token clients. Omit for interactive OAuth 2.1 authorization discovered by the MCP client.",
+          "isRequired": false,
           "isSecret": true
         },
         {

@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { run } from '../src/cli.js';
 import { fileURLToPath } from 'node:url';
 import { defaultWindsurfConfigPath } from '../src/mcp/identity/paths.js';
+import { PINNED_OPENCLAW_SKILL_VERSION, PINNED_SKILL_VERSION } from '../src/core/pins.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
@@ -57,7 +58,7 @@ test('skill install delegates to @xmemo/skill npm package', async () => {
     const packDest = calls[0].args[calls[0].args.indexOf('--pack-destination') + 1];
     const expectedPackArgs = [
       'pack',
-      '@xmemo/skill@1.1.48',
+      `@xmemo/skill@${PINNED_SKILL_VERSION}`,
       '--pack-destination',
       packDest,
       '--json'
@@ -97,7 +98,7 @@ test('skill install delegates to @xmemo/skill npm package', async () => {
     assert.equal(report.installed, false);
     assert.equal(report.networkUsed, true);
     assert.equal(report.source, 'npm');
-    assert.equal(report.spec, '1.1.48');
+    assert.equal(report.spec, PINNED_SKILL_VERSION);
     assert.equal(report.tokenSent, false);
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true });
@@ -1900,7 +1901,7 @@ test('setup openclaw installs native plugin and skill without hosted MCP by defa
   assert.equal(plan.selectedClient.status.connected, true);
   assert.deepEqual(calls.map((call) => call.args), [
     ['plugins', 'install', 'clawhub:@xmemo/openclaw-memory@1.0.18'],
-    ['skills', 'install', '@xmemo/xmemo', '--version', '1.1.48'],
+    ['skills', 'install', '@xmemo/xmemo', '--version', PINNED_OPENCLAW_SKILL_VERSION],
     ['xmemo', 'status', '--json']
   ]);
 });
@@ -2758,14 +2759,14 @@ function spawnStub(calls, { code = 0, stdout = '', stderr = '' } = {}) {
         const destIdx = args.indexOf('--pack-destination');
         if (destIdx !== -1 && args[destIdx + 1]) {
           const destDir = args[destIdx + 1];
-          const fixturePath = path.resolve(__dirname, 'fixtures', 'xmemo-skill-1.1.48.fixture');
-          const tgzPath = path.join(destDir, 'xmemo-skill-1.1.48.tgz');
+          const fixturePath = path.resolve(__dirname, 'fixtures', `xmemo-skill-${PINNED_SKILL_VERSION}.fixture`);
+          const tgzPath = path.join(destDir, `xmemo-skill-${PINNED_SKILL_VERSION}.tgz`);
           try {
             const bytes = readFileSync(fixturePath);
             writeFileSync(tgzPath, bytes);
           } catch {}
         }
-        callStdout = JSON.stringify([{ filename: 'xmemo-skill-1.1.48.tgz' }]);
+        callStdout = JSON.stringify([{ filename: `xmemo-skill-${PINNED_SKILL_VERSION}.tgz` }]);
       }
       if (callStdout) {
         child.stdout.emit('data', callStdout);

@@ -24,7 +24,8 @@ XMemo 是专为 AI 智能体打造的用户私有记忆操作系统（User-owned
 - **[`@xmemo/client`](https://www.npmjs.com/package/@xmemo/client)**：官方 `xmemo` CLI 工具，提供初始化配置、环境诊断、智能体行为规范与记忆交互命令。
 - **MCP 分发**：托管版 Streamable HTTP 配置（`https://xmemo.dev/mcp`）与本地 `xmemo-mcp` stdio 服务端。
 - **XMemo Skill 与原生集成**：面向智能体平台的 `skills/xmemo` 技能包与原生插件索引（`src/plugins/index.json`）。
-- **市场与注册表元数据**：MCP Registry（`server.json`）、LobeHub（`lhm.plugin.json`）与上下文规则（`context7.json`）的规范化描述符。
+- **GitHub Copilot Agent Plugin**：位于 `plugins/xmemo` 的 Agent Plugins 1.0 包，使用 OAuth 原生远程 MCP 并内置自包含记忆 Skill。
+- **市场与注册表元数据**：MCP Registry（`server.json`）、LobeHub（`lhm.plugin.json`）、Awesome Copilot（`plugins/xmemo`）与上下文规则（`context7.json`）的规范化描述符。
 
 XMemo 云端托管服务的具体实现属于私有代码库，不在此公开分发。
 
@@ -193,9 +194,9 @@ Claude 用户如需专用插件，请参阅 [yonro/xmemo-claude-plugin](https://
 https://xmemo.dev/mcp
 ```
 
-具备 OAuth 能力的客户端可在浏览器中直接完成认证。其他客户端引用环境变量 `XMEMO_KEY`，无需将密钥复制到代码仓库文件中。
+具备 OAuth 能力的客户端可在浏览器中直接完成认证。其他客户端可通过托管环境变量 `XMEMO_KEY` 认证，无需将密钥复制到代码仓库文件中。`plugins/xmemo` 中的 GitHub Copilot Agent Plugin 直接使用浏览器 OAuth，无需本地 Node.js 或 `npx` 进程。
 
-通用配置结构示例：
+OAuth 原生配置结构示例：
 
 ```json
 {
@@ -204,18 +205,18 @@ https://xmemo.dev/mcp
       "type": "streamable-http",
       "url": "https://xmemo.dev/mcp",
       "headers": {
-        "Authorization": "Bearer ${XMEMO_KEY}"
+        "X-Memory-OS-Agent-ID": "github-copilot"
       }
     }
   }
 }
 ```
 
-各客户端配置文件的层级与键名有所不同；优先建议使用 `xmemo setup <client>` 命令进行自动注入。
+各客户端配置文件的层级与键名有所不同；优先建议使用 `xmemo setup <client>` 命令进行自动注入。安装 Copilot 插件后，从 **Customize > Installed > XMemo > Sign in** 进入并完成浏览器授权。
 
 ### 本地 stdio MCP
 
-`xmemo-mcp` 是专为插件市场和需要拉起本地子进程的宿主准备的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 20 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。但工具的实际执行必须进行身份认证。
+`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 20 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
 
 全局安装后直接调用：
 
@@ -233,7 +234,7 @@ xmemo-mcp
       "args": [
         "-y",
         "--package",
-        "@xmemo/client@latest",
+        "@xmemo/client@0.4.193",
         "xmemo-mcp"
       ]
     }
@@ -277,7 +278,7 @@ CLI 支持将经过官方完整性校验的 XMemo Skill 安装至各智能体专
   - **Codex**: `~/.codex/skills/xmemo-memory`
   - **OpenClaw**: `~/.openclaw/skills/xmemo-memory`
   - 其余 21 款客户端在官方文档明确前均设为 `null`
-- 默认安装 npm 上锁定的 `@xmemo/skill@1.1.48` 版本，并在解压前严格校验 tarball 完整性哈希（sha512 SRI）。
+- 默认安装 npm 上锁定的 `@xmemo/skill@1.1.53` 版本，并在解压前严格校验 tarball 完整性哈希（sha512 SRI）。
 - 可通过 `--version <semver>` 指定特定版本，或显式传入 `--version latest` 获取最新版本。
 - 在离线或内网隔离环境中，可通过 `--from <dir|tgz>` 从本地目录或打好的 tarball 进行离线安装（支持 `--integrity <sha512>`）。
 - 支持通过 `skill status` 查看安装状态，通过 `skill update` 快捷更新，通过 `skill remove` 干净移除。
@@ -344,7 +345,7 @@ curl -fsSL https://xmemo.dev/skill/install | XMEMO_SKILL_AGENT=claude-code sh
 curl -fsSL https://xmemo.dev/skill/install | XMEMO_SKILL_AGENT=codex sh
 
 # OpenClaw: 建议通过 OpenClaw 官方 CLI 安装
-openclaw skills install @xmemo/xmemo --version 1.1.48
+openclaw skills install @xmemo/xmemo --version 1.1.53
 
 # Windows (PowerShell):
 # $env:XMEMO_SKILL_AGENT="claude-code"; irm https://xmemo.dev/skill/install.ps1 | iex
@@ -827,10 +828,10 @@ develop → CLI 版本同步 → 测试门禁 → cli-v 标签 → GitHub Action
 
 CLI 工具包与托管 MCP 服务保持独立的版本管理轨道：
 
-- CLI/npm 版本：由 `package.json`、`package-lock.json` 与 `server.json` 中的 npm 条目定义。
+- CLI/npm 版本：由 `package.json`、`package-lock.json` 与 `server.json` 中的 npm 条目定义。`plugins/xmemo` 的 Copilot Agent Plugin 遵循此清单版本，但 MCP 传输仍使用独立部署的远程服务。
 - 托管 MCP/Registry 版本：由顶级 `server.json.version` 与 `lhm.plugin.json` 维护，随已部署的 XMemo 云服务演进。
 
-`node scripts/check-release-version.mjs` 负责同时校验两套版本契约。打上 `cli-vX.Y.Z` 标签仅发布 npm 包；MCP Registry 则由独立的 `Publish MCP Registry metadata` 工作流通过 `mcp-vX.Y.Z` 触发发布。CLI npm 发布使用 OIDC 可信发布（`environment: npm`，`id-token: write`），不再使用静态 `NPM_TOKEN`。手动恢复工作流（`.github/workflows/publish.yml`）需在 npmjs.com 配置独立的可信发布条目。
+`node scripts/check-release-version.mjs` 负责同时校验两套版本契约。打上 `cli-vX.Y.Z` 标签仅发布 npm 包；MCP Registry 则由独立的 `Publish MCP Registry metadata` 工作流通过 `mcp-vX.Y.Z` 触发发布。`node scripts/check-agent-plugin.mjs` 单独校验 Agent Plugins 1.0 目录布局与市场元数据。CLI npm 发布使用 OIDC 可信发布（`environment: npm`，`id-token: write`），不再使用静态 `NPM_TOKEN`。手动恢复工作流（`.github/workflows/publish.yml`）需在 npmjs.com 配置独立的可信发布条目。
 
 ## 文档与技术支持
 

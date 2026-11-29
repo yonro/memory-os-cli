@@ -24,7 +24,8 @@ XMemo is a user-owned Memory OS for AI agents: persistent memory, project contex
 - **[`@xmemo/client`](https://www.npmjs.com/package/@xmemo/client)**: the official `xmemo` CLI for setup, diagnostics, behavior profiles, and memory commands.
 - **MCP distribution**: hosted Streamable HTTP configuration (`https://xmemo.dev/mcp`) and the local `xmemo-mcp` stdio server.
 - **XMemo Skill & native integrations**: `skills/xmemo` for agent platforms and the native plugin index (`src/plugins/index.json`).
-- **Marketplace and registry metadata**: canonical descriptors for MCP Registry (`server.json`), LobeHub (`lhm.plugin.json`), and AI agents (`context7.json`).
+- **GitHub Copilot Agent Plugin**: the reviewable Agent Plugins 1.0 package at `plugins/xmemo`, with OAuth-native remote MCP and a self-contained memory Skill.
+- **Marketplace and registry metadata**: canonical descriptors for MCP Registry (`server.json`), LobeHub (`lhm.plugin.json`), Awesome Copilot (`plugins/xmemo`), and AI agents (`context7.json`).
 
 The hosted service implementation is private.
 
@@ -202,9 +203,11 @@ https://xmemo.dev/mcp
 ```
 
 OAuth-capable clients complete authentication in the browser. Other clients
-reference `XMEMO_KEY` without copying its value into repository files.
+can use `XMEMO_KEY` through a managed environment without copying its value
+into repository files. The GitHub Copilot Agent Plugin in `plugins/xmemo`
+uses the browser OAuth path and requires no local Node.js or `npx` process.
 
-Generic configuration shape:
+OAuth-native configuration shape:
 
 ```json
 {
@@ -213,7 +216,7 @@ Generic configuration shape:
       "type": "streamable-http",
       "url": "https://xmemo.dev/mcp",
       "headers": {
-        "Authorization": "Bearer ${XMEMO_KEY}"
+        "X-Memory-OS-Agent-ID": "github-copilot"
       }
     }
   }
@@ -221,14 +224,16 @@ Generic configuration shape:
 ```
 
 Client configuration keys differ; prefer `xmemo setup <client>` over copying
-this generic example directly.
+this example directly. For the Copilot plugin, select **Customize > Installed
+> XMemo > Sign in** after installation and complete the browser authorization.
 
 ### Local stdio MCP
 
-`xmemo-mcp` is the dedicated stdio entry point for marketplaces and clients
-that launch a local process. Safe discovery exposes 20 tools, three prompts,
-and two documentation resources without a token. Tool execution still requires
-authentication.
+`xmemo-mcp` is an optional stdio entry point for local CLI/headless clients
+that cannot use the browser OAuth flow. Safe discovery exposes 20 tools, three
+prompts, and two documentation resources without a token. Tool execution uses
+`XMEMO_KEY`, an approved credential written by `xmemo login`, or a static
+token from the launching environment.
 
 After a global installation:
 
@@ -246,7 +251,7 @@ Install-free MCP configuration:
       "args": [
         "-y",
         "--package",
-        "@xmemo/client@latest",
+        "@xmemo/client@0.4.193",
         "xmemo-mcp"
       ]
     }
@@ -292,7 +297,7 @@ The CLI installs the verified XMemo Skill locally into agent skill folders or a 
   - **Codex**: `~/.codex/skills/xmemo-memory`
   - **OpenClaw**: `~/.openclaw/skills/xmemo-memory`
   - All other 21 clients remain `null` until officially documented.
-- Defaults to the pinned `@xmemo/skill@1.1.48` release from npm and verifies tarball integrity (sha512 SRI) before extraction.
+- Defaults to the pinned `@xmemo/skill@1.1.53` release from npm and verifies tarball integrity (sha512 SRI) before extraction.
 - Override version with `--version <semver>` or explicitly opt into the latest release via `--version latest`.
 - For air-gapped or offline installations, install from a local directory or packed tarball with `--from <dir|tgz>` (optional `--integrity <sha512>`).
 - Manage client skills with `skill status`, `skill update`, and `skill remove`.
@@ -359,7 +364,7 @@ curl -fsSL https://xmemo.dev/skill/install | XMEMO_SKILL_AGENT=claude-code sh
 curl -fsSL https://xmemo.dev/skill/install | XMEMO_SKILL_AGENT=codex sh
 
 # OpenClaw: install via OpenClaw CLI
-openclaw skills install @xmemo/xmemo --version 1.1.48
+openclaw skills install @xmemo/xmemo --version 1.1.53
 
 # Windows (PowerShell):
 # $env:XMEMO_SKILL_AGENT="claude-code"; irm https://xmemo.dev/skill/install.ps1 | iex
@@ -870,7 +875,9 @@ The CLI package and hosted MCP service intentionally have separate version
 streams:
 
 - CLI/npm version: `package.json`, `package-lock.json`, and the npm package
-  entry in `server.json`.
+  entry in `server.json`. The Copilot Agent Plugin at `plugins/xmemo` follows
+  this manifest version while its MCP transport remains the independently
+  hosted remote service.
 - Hosted MCP/Registry version: the top-level `server.json.version` and
   `lhm.plugin.json`. This version follows the deployed XMemo service.
 
@@ -878,6 +885,8 @@ streams:
 `cli-vX.Y.Z` tag must equal the CLI/npm version and publishes only npm. The
 MCP Registry is published separately with the `Publish MCP Registry metadata`
 workflow using `mcp-vX.Y.Z`, which must equal the hosted MCP/Registry version.
+`node scripts/check-agent-plugin.mjs` separately validates the Agent Plugins
+1.0 layout and marketplace metadata.
 The separate npm publish workflow is manual recovery only, so creating a
 GitHub Release cannot publish twice. CLI npm publishing uses OIDC trusted
 publishing (`environment: npm`, `id-token: write`); static `NPM_TOKEN` is no

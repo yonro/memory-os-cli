@@ -98,13 +98,13 @@ function spawnStub(calls, { code = 0, stdout = '', stderr = '', error = null, ta
       let callCode = code;
       if (code === 0) {
         if (args.includes('view')) {
-          callStdout = JSON.stringify('sha512-GlAxEoo1eOq0GBcVem+hbqEKrBegpRuIhv9asblgFvrAGz79cZM7FcOXLjz2R9DaK9lexL89yEIYTqnuaeKiig==');
+          callStdout = JSON.stringify(PINNED_SKILL_INTEGRITY);
         } else if (args.includes('pack')) {
           const destIdx = args.indexOf('--pack-destination');
           if (destIdx !== -1 && args[destIdx + 1]) {
             const destDir = args[destIdx + 1];
-            const fixturePath = path.resolve(__dirname, 'fixtures', 'xmemo-skill-1.1.48.fixture');
-            const tgzPath = path.join(destDir, 'xmemo-skill-1.1.48.tgz');
+            const fixturePath = path.resolve(__dirname, 'fixtures', 'xmemo-skill-1.1.53.fixture');
+            const tgzPath = path.join(destDir, 'xmemo-skill-1.1.53.tgz');
             try {
               if (tarballContent !== null) {
                 fsSync.writeFileSync(tgzPath, tarballContent);
@@ -113,7 +113,7 @@ function spawnStub(calls, { code = 0, stdout = '', stderr = '', error = null, ta
               }
             } catch {}
           }
-          callStdout = JSON.stringify([{ filename: 'xmemo-skill-1.1.48.tgz' }]);
+          callStdout = JSON.stringify([{ filename: 'xmemo-skill-1.1.53.tgz' }]);
         }
       }
       if (callStdout) {
@@ -175,6 +175,11 @@ test('pins module: all constants are defined and follow strict semver', () => {
   assert.equal(PINNED_SKILL_VERSION, PINNED_OPENCLAW_SKILL_VERSION, 'PINNED_SKILL_VERSION must equal PINNED_OPENCLAW_SKILL_VERSION');
 
   assert.match(PINNED_SKILL_INTEGRITY, /^sha512-[A-Za-z0-9+/=]+$/, 'Skill integrity must be a valid sha512 SRI string');
+});
+
+test('checked-in Skill fixture matches the official pinned tarball integrity', async () => {
+  const fixture = await fs.readFile(path.resolve(__dirname, 'fixtures', 'xmemo-skill-1.1.53.fixture'));
+  assert.equal(computeTarballIntegrity(fixture), PINNED_SKILL_INTEGRITY);
 });
 
 test('pin guard: no default install path uses latest or -U', async () => {
