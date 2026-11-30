@@ -17,30 +17,39 @@ test('offline stdio tools/list exposes current full/free XMemo tools', async () 
     'get_mcp_identity',
     'remember',
     'recall',
+    'search_memory',
+    'read_memory',
     'recall_context',
     'memory_stats',
+    'memory_overview',
+    'memory_activity',
     'update_memory',
     'explain_memory',
     'restore_memory',
     'add_expense',
     'list_ledger_transactions',
     'get_monthly_ledger_summary',
+    'ledger',
+    'open_ledger',
     'forget',
     'create_memory_todo',
     'list_memory_todos',
     'complete_memory_todo',
+    'todo',
+    'open_todo_board',
     'list_memory_versions',
     'get_timeline',
     'record_event',
     'update_state',
-    'get_project_context'
+    'get_project_context',
+    'get_project_summary',
+    'project',
+    'open_project_workspace'
   ]);
-  assert.equal(names.includes('search_memory'), false);
   assert.equal(names.includes('forget_memory'), false);
   assert.equal(names.includes('redact_memory'), false);
   assert.equal(names.includes('create_restart_snapshot'), false);
   assert.equal(names.includes('restore_restart_snapshot'), false);
-  assert.equal(names.includes('memory_overview'), false);
   assert.equal(names.includes('list_memory_conflicts'), false);
   assert.equal(names.includes('resolve_memory_conflict'), false);
   assert.equal(names.includes('query_audit'), false);
@@ -223,15 +232,19 @@ test('offline stdio tools/list defines 8 temporal and semantic parameters on rec
   }
 });
 
-test('offline stdio tools/list leaves other 18 static tool schemas untouched', async () => {
+test('offline stdio tools/list exposes updated v0.4.496 static tool schemas and annotations', async () => {
   const response = await callStdioToolsList();
   const tools = new Map(response.result.tools.map((tool) => [tool.name, tool]));
 
   const otherToolExpectations = {
     get_mcp_identity: { propertyCount: 0, required: [] },
-    remember: { propertyCount: 2, required: ['content', 'path'] },
+    remember: { propertyCount: 3, required: ['content', 'path'] },
+    search_memory: { propertyCount: 10, required: ['query'] },
+    read_memory: { propertyCount: 6, required: ['memory_id'] },
     memory_stats: { propertyCount: 0, required: [] },
-    update_memory: { propertyCount: 3, required: ['memory_id'] },
+    memory_overview: { propertyCount: 8, required: [] },
+    memory_activity: { propertyCount: 4, required: [] },
+    update_memory: { propertyCount: 4, required: ['memory_id'] },
     explain_memory: { propertyCount: 2, required: ['memory_id'] },
     restore_memory: { propertyCount: 2, required: ['memory_id'] },
     add_expense: { propertyCount: 18, required: ['item', 'amount'] },
@@ -245,7 +258,14 @@ test('offline stdio tools/list leaves other 18 static tool schemas untouched', a
     get_timeline: { propertyCount: 5, required: [] },
     record_event: { propertyCount: 1, required: ['content'] },
     update_state: { propertyCount: 9, required: [] },
-    get_project_context: { propertyCount: 11, required: ['project_id'] }
+    get_project_context: { propertyCount: 11, required: ['project_id'] },
+    get_project_summary: { propertyCount: 2, required: ['project_id'] },
+    open_ledger: { propertyCount: 10, required: [] },
+    open_project_workspace: { propertyCount: 4, required: [] },
+    open_todo_board: { propertyCount: 8, required: [] },
+    project: { propertyCount: 36, required: ['action'] },
+    todo: { propertyCount: 19, required: ['action'] },
+    ledger: { propertyCount: 23, required: ['action'] }
   };
 
   for (const [name, expected] of Object.entries(otherToolExpectations)) {
@@ -257,6 +277,59 @@ test('offline stdio tools/list leaves other 18 static tool schemas untouched', a
       `${name} propertyCount`
     );
     assert.deepEqual(tool.inputSchema.required, expected.required, `${name} required`);
+  }
+
+  assert.equal(tools.get('remember').inputSchema.properties.create_project.type, 'boolean');
+  assert.equal(tools.get('update_memory').inputSchema.properties.memory_type.type, 'string');
+
+  const readOnlyTools = [
+    'search_memory',
+    'read_memory',
+    'memory_overview',
+    'memory_activity',
+    'get_project_summary',
+    'open_ledger',
+    'open_project_workspace',
+    'open_todo_board'
+  ];
+  for (const name of readOnlyTools) {
+    assert.deepEqual(tools.get(name).annotations, {
+      readOnlyHint: true,
+      idempotentHint: true,
+      destructiveHint: false,
+      openWorldHint: false
+    }, `${name} readOnly annotations`);
+  }
+
+  for (const name of ['project', 'todo', 'ledger']) {
+    assert.equal(tools.get(name).annotations.readOnlyHint, false, `${name} readOnlyHint`);
+    assert.equal(tools.get(name).annotations.openWorldHint, false, `${name} openWorldHint`);
+  }
+});
+
+test('stdio server enforces credential origin guard before probing or forwarding tool calls', async () => {
+  const http = await import('node:http');
+  let probeHits = 0;
+  const server = http.createServer((_req, res) => {
+    probeHits += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const mockUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const [response] = await callStdio(
+      [{ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'recall', arguments: { query: 'test' } } }],
+      {
+        XMEMO_KEY: 'hsurr:secret-surrogate-token',
+        XMEMO_URL: mockUrl
+      }
+    );
+    assert.equal(probeHits, 0, 'surrogate token must never be sent to non-default origin');
+    assert.equal(response.error.code, -32002);
+    assert.match(response.error.message, /restricted to https:\/\/xmemo\.dev/);
+  } finally {
+    server.close();
   }
 });
 

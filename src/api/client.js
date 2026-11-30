@@ -84,7 +84,10 @@ export function createServiceClient({
           const safePayload = safeErrorData(payload, token);
           const details = classifyHttpFailure(response.status, safePayload);
           if (details.retryable && attempt + 1 < attempts) {
-            const retryAfterMs = retryDelayMs(response.headers?.get?.('retry-after'), attempt);
+            const detailRetryAfter = safePayload?.detail && typeof safePayload.detail === 'object' && Number.isFinite(Number(safePayload.detail.retry_after_seconds))
+              ? String(safePayload.detail.retry_after_seconds)
+              : undefined;
+            const retryAfterMs = retryDelayMs(response.headers?.get?.('retry-after') ?? detailRetryAfter, attempt);
             if (deadline !== null && retryAfterMs >= deadline - Date.now()) {
               throw new ServiceClientError(`Service request deadline exceeded while waiting to retry: ${method} ${path}.`, { code: 'REQUEST_DEADLINE_EXCEEDED', data: { retryAfterMs } });
             }

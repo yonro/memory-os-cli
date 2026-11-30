@@ -245,6 +245,22 @@ function createMockServer() {
         return;
       }
 
+      if (pathname === '/v1/me/agents') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          agents: [],
+          connection_usage: {
+            used: 1,
+            limit: 5,
+            at_limit: false,
+            over_limit: false,
+            breakdown: 'complete',
+          },
+        }));
+        return;
+      }
+
       if (pathname === '/v1/auth/token/revoke-self') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, revoked: true }));

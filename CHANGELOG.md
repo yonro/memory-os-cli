@@ -4,10 +4,9 @@ All notable changes to the XMemo CLI client will be documented in this file.
 
 ## [Unreleased]
 
-### Added
+### Changed
 
-- Added a portable Agent Plugins 1.0 package at `plugins/xmemo` for Awesome Copilot review, with a self-contained XMemo memory Skill and OAuth-native remote Streamable HTTP MCP runtime.
-- Added Agent Plugin metadata, secret-header, OAuth-runtime, external submission-field, and release synchronization checks.
+- Moved the GitHub Copilot App plugin and Awesome Copilot submission assets to the standalone [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot) repository, decoupling them from `@xmemo/client` release checks and npm packaging.
 - Updated the pinned XMemo Skill from `1.1.48` to `1.1.53` with the verified npm tarball SRI, and allowed the optional stdio MCP server to reuse credentials created by `xmemo login`.
 
 ## [0.4.193] - 2026-10-28

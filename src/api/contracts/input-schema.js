@@ -18,11 +18,16 @@ const definitions = {
   'knowledge.read': ['item_id from team_id offset:integer limit_chars:integer', { item_id: 'item-id', limit_chars: 10000 }],
   'knowledge.update': ['item_id from content document_id document_version:integer team_id publish:boolean', { item_id: 'item-id', from: 'knowledge-view.json', content: 'Updated text', publish: false }],
   'dream.preview': ['window_days:integer idempotency_key wait:boolean wait_timeout:integer team_id', { window_days: 30, wait: true, wait_timeout: 120000 }],
+  'dream.list': ['limit:integer team_id', { limit: 20 }],
   'dream.show': ['run_id wait:boolean wait_timeout:integer team_id', { run_id: 'run-id', wait: false }],
+  'dream.digest': ['run_id kind limit:integer offset:integer team_id', { run_id: 'run-id', kind: 'digest', limit: 1 }],
+  'dream.feed': ['limit:integer team_id', { limit: 20 }],
   'dream.apply': ['run_id item_id from team_id', { run_id: 'run-id', item_id: 'candidate-id', from: 'dream-view.json' }],
+  'dream.cancel': ['run_id team_id', { run_id: 'run-id' }],
   'cloud-skill.add': ['name slug team_id publish:boolean', { name: 'Example', slug: 'example', publish: false }],
   'cloud-skill.list': ['team_id', {}],
   'cloud-skill.show': ['skill_id draft:boolean team_id', { skill_id: 'skill-id', draft: false }],
+  'cloud-skill.render': ['skill_id slug format revision team_id', { skill_id: 'skill-id' }],
   'cloud-skill.update': ['skill_id from team_id publish:boolean', { skill_id: 'skill-id', from: 'skill-view.json', publish: false }],
   'cloud-skill.run': ['input_args:object script_path', { input_args: { text: 'Synthetic input' } }]
 };

@@ -71,6 +71,35 @@ export function mcpConfigTemplate(clientId, mcpUrl, options = {}) {
   };
 }
 
+export function mcpCopilotOAuthTemplate(clientId, mcpUrl, options = {}) {
+  return {
+    client: clientId,
+    serverName: MCP_SERVER_NAME,
+    snippetFormat: 'json',
+    authentication: 'oauth',
+    authMode: 'oauth',
+    requiresLocalCommand: null,
+    snippet: {
+      mcpServers: {
+        [MCP_SERVER_NAME]: {
+          type: 'http',
+          url: mcpUrl
+        }
+      }
+    },
+    requiresEnv: [],
+    optionalEnv: [],
+    agentIdentity: {
+      agentId: clientId,
+      agentIdHeader: AGENT_ID_HEADER,
+      agentInstanceEnvVar: AGENT_INSTANCE_ENV_VAR,
+      agentInstanceHeader: AGENT_INSTANCE_HEADER
+    },
+    agentInstanceGeneration: agentInstanceGenerationPolicy(clientId, options),
+    writesTokenValue: false
+  };
+}
+
 export function mcpLocalProxyTemplate(clientId, proxyUrl, options = {}) {
   return {
     client: clientId,

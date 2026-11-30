@@ -2,8 +2,7 @@ import fs from 'node:fs/promises';
 
 import {
   credentialsPath, SCRIPT_COMMAND, EXIT_CODE,
-  exitCodeForHttpStatus, exitCodeForErrorCode, exitCodeForError,
-  REST_ROUTES,
+  exitCodeForError, REST_ROUTES,
 } from '../lib/core.mjs';
 
 import {
@@ -12,7 +11,8 @@ import {
 } from '../lib/auth-state.mjs';
 
 import {
-  makeHttpRequest, parseJsonResponse, extractRequestId, apiErrorMessage, safeJson,
+  makeHttpRequest, parseJsonResponse, extractRequestId,
+  apiErrorMessage, resolveRestFailure, formatDevicePollFailure, safeJson,
   extractExpiresInSeconds, formatRemainingValidity, sanitizeTerminalText,
   formatDuration, fetchTemporaryLimits, describeError,
 } from '../lib/api.mjs';
@@ -28,16 +28,17 @@ export async function handleAuthLogin(ctx) {
     try {
       requirePlaintextStorageConsent(options, 'Device login');
       const res = await makeHttpRequest(options.baseUrl, REST_ROUTES.authDeviceStart, 'POST', {
-        client_id: 'xmemo-skill', surface: 'standalone_skill', token_type: 'skill_token',
+        client_id: 'xmemo-skill', surface: 'skill', token_type: 'skill_token',
         client_version: skillVersion,
         scopes: ['memory:read', 'memory:write', 'memory:restore', 'ledger:write', 'ledger:read', 'knowledge:read']
       }, {}, options.timeoutMs);
       const data = parseJsonResponse(res, 'Device login start');
       if (res.statusCode !== 200) {
+        const resolved = resolveRestFailure(data, res.statusCode, res.headers, safeJson(data));
         const reqId = extractRequestId(data);
         const reqSuffix = reqId ? ` (request_id: ${reqId})` : '';
-        console.error(`Failed to start device login: ${apiErrorMessage(data, safeJson(data))}${reqSuffix}`);
-        process.exit(exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode));
+        console.error(`Failed to start device login: ${resolved.message}${reqSuffix}`);
+        process.exit(resolved.exitCode);
       }
       const verificationUrl = data.verification_uri_complete || data.verification_uri;
       if (!data.device_code || !verificationUrl) {
@@ -67,15 +68,10 @@ export async function handleAuthLogin(ctx) {
             grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
           }, {}, options.timeoutMs);
           const pollData = parseJsonResponse(pollRes, 'Device login polling');
-          if (pollData.error) {
-            if (pollData.error === 'authorization_pending' || pollData.error === 'slow_down') {
-              if (pollData.error === 'slow_down') pollInterval += 5000;
-              setTimeout(poll, Math.min(pollInterval, Math.max(1, loginDeadline - Date.now())));
-            } else {
-              console.error(`Login failed: ${sanitizeTerminalText(pollData.error_description || pollData.error)}`);
-              process.exit(EXIT_CODE.AUTH_ERROR);
-            }
-          } else if (pollData.access_token) {
+          if (pollData.error === 'authorization_pending' || pollData.error === 'slow_down') {
+            if (pollData.error === 'slow_down') pollInterval += 5000;
+            setTimeout(poll, Math.min(pollInterval, Math.max(1, loginDeadline - Date.now())));
+          } else if (pollData.access_token && pollRes.statusCode >= 200 && pollRes.statusCode < 300) {
             try {
               await saveToken(pollData.access_token, { credential_type: 'formal' }, { allowPlaintext: options.allowPlaintext, warn: true });
               console.log(`✅ Authorization successful. Token stored in the explicitly approved user credential file: ${credentialsPath}\nToken value was not printed. Project files were not modified.`);
@@ -85,6 +81,11 @@ export async function handleAuthLogin(ctx) {
               process.exit(EXIT_CODE.USER_ERROR);
             }
           } else {
+            const pollFailure = formatDevicePollFailure(pollData, pollRes);
+            if (pollFailure) {
+              console.error(`Login failed: ${pollFailure.message}`);
+              process.exit(pollFailure.exitCode);
+            }
             console.error('Login failed: the token endpoint returned neither an access token nor a recognized pending status.');
             process.exit(EXIT_CODE.SERVER_ERROR);
           }

@@ -4,6 +4,7 @@ import {
   pollDeviceLogin,
   readStoredCredential,
   resolveCredentialToken,
+  resolveEnvironmentToken,
   startDeviceLogin,
   storeTokenFromStdin,
   storeTokenValue,
@@ -14,14 +15,17 @@ import {
 } from '../network/auth.js';
 import { baseUrlOption } from '../network/base-url.js';
 import {
+  API_KEY_ENV_VAR,
   COMMAND_NAME,
+  DEFAULT_SERVICE_URL,
   LEGACY_TOKEN_ENV_VAR,
   PRODUCT_NAME,
   TOKEN_ENV_VAR
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { verifyTokenWithMcp } from '../network/http.js';
+import { fetchConnectionUsage, verifyTokenWithMcp } from '../network/http.js';
 import { assertServiceOrigin } from '../api/client.js';
+import { assertCredentialOrigin } from '../api/service-context.js';
 import { writeLine } from '../core/io.js';
 import { readAll } from '../core/runtime.js';
 import { createInterface } from 'node:readline/promises';
@@ -263,7 +267,7 @@ export async function credentialStatusCommand(args, io, { mode }) {
   const outputJson = hasFlag(args, '--json');
   const verify = hasFlag(args, '--verify');
   const credential = await readStoredCredential(io.env);
-  const environmentToken = io.env[TOKEN_ENV_VAR] || io.env[LEGACY_TOKEN_ENV_VAR] || '';
+  const environmentToken = resolveEnvironmentToken(io.env) ?? '';
   const hasEnvironmentToken = Boolean(environmentToken);
   const hasUserCredential = Boolean(credential.token);
   const tokenSource = hasEnvironmentToken ? 'environment' : hasUserCredential ? 'user-credential-file' : 'missing';
@@ -272,7 +276,11 @@ export async function credentialStatusCommand(args, io, { mode }) {
     tokenSource,
     environmentToken: {
       present: hasEnvironmentToken,
-      variable: hasEnvironmentToken && io.env[TOKEN_ENV_VAR] ? TOKEN_ENV_VAR : hasEnvironmentToken ? LEGACY_TOKEN_ENV_VAR : TOKEN_ENV_VAR
+      variable: hasEnvironmentToken && io.env[TOKEN_ENV_VAR]
+        ? TOKEN_ENV_VAR
+        : hasEnvironmentToken && io.env[API_KEY_ENV_VAR]
+          ? API_KEY_ENV_VAR
+          : hasEnvironmentToken ? LEGACY_TOKEN_ENV_VAR : TOKEN_ENV_VAR
     },
     userCredentialFile: {
       present: hasUserCredential,
@@ -301,16 +309,35 @@ export async function credentialStatusCommand(args, io, { mode }) {
       return 1;
     }
     const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
-    if (!hasEnvironmentToken) assertCredentialVerificationOrigin(credential, baseUrl);
+    if (hasEnvironmentToken) {
+      try {
+        assertCredentialOrigin({ baseUrl, token, tokenSource: 'environment', env: io.env });
+      } catch (error) {
+        throw new UsageError(error.message);
+      }
+    } else {
+      assertCredentialVerificationOrigin(credential, baseUrl, { allowLegacyCredential: hasFlag(args, '--allow-legacy-credential') });
+    }
     const timeoutMs = parsePositiveInteger(optionValue(args, '--timeout-ms') ?? '10000', '--timeout-ms');
     const verification = await verifyTokenWithMcp(baseUrl, token, timeoutMs, io);
     report.verification = verification;
+    if ((mode === 'auth' || mode === 'account') && verification.ok) {
+      report.connectionUsage = await fetchConnectionUsage(baseUrl, token, timeoutMs, io);
+    }
     if (outputJson) {
       writeLine(io.stdout, JSON.stringify(report, null, 2));
       return verification.ok ? 0 : 1;
     }
     writeCredentialStatus(report, io, { mode });
     writeLine(io.stdout, `Remote token verification: ${verification.ok ? 'ok' : 'failed'} (${verification.detail})`);
+    if (report.connectionUsage) {
+      const cu = report.connectionUsage;
+      const limitFlag = cu.overLimit ? ' (over limit)' : cu.atLimit ? ' (at limit)' : '';
+      writeLine(io.stdout, `Agent connections: ${cu.used}/${cu.limit}${limitFlag}`);
+      if (cu.atLimit || cu.overLimit) {
+        writeLine(io.stdout, 'Connection limit note: disconnect unused agent connections in the XMemo Console (/me) or upgrade your plan before adding new clients.');
+      }
+    }
     return verification.ok ? 0 : 1;
   }
 
@@ -336,9 +363,13 @@ function safeCredentialMetadata(metadata) {
   };
 }
 
-function assertCredentialVerificationOrigin(credential, baseUrl) {
+function assertCredentialVerificationOrigin(credential, baseUrl, options = {}) {
   const storedOrigin = credential?.metadata?.baseUrl ?? credential?.metadata?.origin;
   if (!storedOrigin) {
+    const isDefaultOrigin = new URL(baseUrl).origin === new URL(DEFAULT_SERVICE_URL).origin;
+    if (options.allowLegacyCredential && isDefaultOrigin) {
+      return;
+    }
     throw new UsageError(`Stored credential has no service origin binding. Run \`${COMMAND_NAME} login --base-url ${baseUrl}\` to migrate it.`);
   }
   let normalizedStoredOrigin;

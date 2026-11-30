@@ -11,7 +11,7 @@ const read = Object.freeze({ sideEffect: false, retry: 'bounded' });
 const readPost = Object.freeze({ sideEffect: false, retry: 'bounded' });
 const write = Object.freeze({ sideEffect: true, retry: 'none' });
 
-export const SERVICE_CONTRACT_VERSION = 'memory-os-openapi@2026-09-03';
+export const SERVICE_CONTRACT_VERSION = 'memory-os-openapi@2026-11-30';
 
 export const COMMAND_REGISTRY = Object.freeze([
   { command: 'memory.list', domain: 'memory', method: 'GET', path: '/v1/memories', scopes: ['memory:read'], availability: 'current', ...read },
@@ -153,10 +153,37 @@ export const COMMAND_REGISTRY = Object.freeze([
     ...write
   },
   {
+    command: 'dream.list',
+    domain: 'dream',
+    method: 'GET',
+    path: '/api/v1/me/dream/runs',
+    scopes: ['memory:read'],
+    availability: 'current',
+    ...read
+  },
+  {
     command: 'dream.show',
     domain: 'dream',
     method: 'GET',
     path: '/api/v1/me/dream/runs/{run_id}',
+    scopes: ['memory:read'],
+    availability: 'current',
+    ...read
+  },
+  {
+    command: 'dream.digest',
+    domain: 'dream',
+    method: 'GET',
+    path: '/api/v1/me/dream/runs/{run_id}/outcomes',
+    scopes: ['memory:read'],
+    availability: 'current',
+    ...read
+  },
+  {
+    command: 'dream.feed',
+    domain: 'dream',
+    method: 'GET',
+    path: '/api/v1/me/dream/feed',
     scopes: ['memory:read'],
     availability: 'current',
     ...read
@@ -171,12 +198,21 @@ export const COMMAND_REGISTRY = Object.freeze([
     ...write
   },
   {
+    command: 'dream.cancel',
+    domain: 'dream',
+    method: 'POST',
+    path: '/api/v1/me/dream/runs/{run_id}/cancel',
+    scopes: ['memory:write'],
+    availability: 'current',
+    ...write
+  },
+  {
     command: 'cloud-skill.add',
     domain: 'cloud-skill',
     method: 'POST',
     path: '/v1/skills/create',
     scopes: ['memory:write'],
-    availability: 'contract-required',
+    availability: 'available',
     ...write
   },
   {
@@ -198,12 +234,21 @@ export const COMMAND_REGISTRY = Object.freeze([
     ...read
   },
   {
+    command: 'cloud-skill.render',
+    domain: 'cloud-skill',
+    method: 'GET',
+    path: '/v1/skills/{skill_id}/render',
+    scopes: ['memory:read'],
+    availability: 'available',
+    ...read
+  },
+  {
     command: 'cloud-skill.update',
     domain: 'cloud-skill',
     method: 'PUT',
     path: '/v1/skills/{skill_id}/content',
     scopes: ['memory:write'],
-    availability: 'contract-required',
+    availability: 'available',
     ...write
   },
   {
@@ -226,5 +271,5 @@ export function commandsForDomain(domain) {
 }
 
 export function unavailableCommands() {
-  return COMMAND_REGISTRY.filter((entry) => entry.availability !== 'current');
+  return COMMAND_REGISTRY.filter((entry) => entry.availability !== 'current' && entry.availability !== 'available');
 }

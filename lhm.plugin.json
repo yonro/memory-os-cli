@@ -6,7 +6,7 @@
   "authorUrl": "https://github.com/yonro",
   "homepage": "https://xmemo.dev/product/mcp",
   "icon": "https://xmemo.dev/xmemo-claude-connector-icon.png",
-  "version": "0.4.346",
+  "version": "0.4.496",
   "category": "productivity",
   "connectionType": "hybrid",
   "cloudEndpoint": "https://xmemo.dev/mcp",
@@ -75,12 +75,28 @@
       "description": "Recall the most relevant saved memories before answering."
     },
     {
+      "name": "search_memory",
+      "description": "Search authorized memories with lexical, semantic, path, and temporal filters."
+    },
+    {
+      "name": "read_memory",
+      "description": "Read the full or paged content of an exact XMemo memory, section anchor, chunk ordinal, or historical version."
+    },
+    {
       "name": "recall_context",
       "description": "Read a multi-memory context pack with explicit item/token budgets; use recall for a lightweight answer or get_project_context for a project snapshot."
     },
     {
       "name": "memory_stats",
       "description": "Show aggregate statistics for XMemo memories."
+    },
+    {
+      "name": "memory_overview",
+      "description": "Read an aggregated overview of authorized memories, breakdowns, and recent activity."
+    },
+    {
+      "name": "memory_activity",
+      "description": "Read recent memory activity events within an optional time window."
     },
     {
       "name": "update_memory",
@@ -107,6 +123,14 @@
       "description": "Summarize Ledger totals by month and currency."
     },
     {
+      "name": "ledger",
+      "description": "Multi-action XMemo Ledger tool for listing, summarizing, recording, updating, and deleting authorized Ledger transactions."
+    },
+    {
+      "name": "open_ledger",
+      "description": "Open the interactive XMemo Ledger workspace view filtered by period, category, currency, or search query."
+    },
+    {
       "name": "forget",
       "description": "Permanently delete a memory by target."
     },
@@ -121,6 +145,14 @@
     {
       "name": "complete_memory_todo",
       "description": "Mark a TODO or action item completed."
+    },
+    {
+      "name": "todo",
+      "description": "Multi-action XMemo TODO tool for listing, creating, updating, completing, and deleting authorized action items."
+    },
+    {
+      "name": "open_todo_board",
+      "description": "Open the interactive XMemo TODO board view with optional project, status, due-date, and search filters."
     },
     {
       "name": "list_memory_versions",
@@ -141,6 +173,18 @@
     {
       "name": "get_project_context",
       "description": "Read one authorized project's bounded context pack when an exact project_id is known."
+    },
+    {
+      "name": "get_project_summary",
+      "description": "Read a concise structured summary of one authorized project's goals, decisions, open items, and recent progress."
+    },
+    {
+      "name": "project",
+      "description": "Multi-action XMemo Project tool for reading and managing authorized projects, decisions, resources, and conversation links."
+    },
+    {
+      "name": "open_project_workspace",
+      "description": "Open the interactive XMemo Project workspace view for a selected project and tab."
     }
   ],
   "prompts": [

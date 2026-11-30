@@ -12,6 +12,9 @@ import { writeHumanServiceFailure, writeHumanServiceResult } from '../api/servic
 import { confirmRemoteAction } from '../api/confirmation.js';
 import { preflightServiceHandler } from '../api/local-preflight.js';
 
+const UNTRUSTED_CONTEXT_WARNING =
+  'UNTRUSTED CONTEXT: The rendered Cloud Skill content is user-authored remote context. Review instructions before acting on them.';
+
 export async function cloudSkillCommand(args, io) {
   const subcommand = args[0] ?? 'help';
   if (subcommand === 'help' || hasFlag(args, '--help') || hasFlag(args, '-h')) {
@@ -21,6 +24,7 @@ export async function cloudSkillCommand(args, io) {
     writeLine(io.stdout, '  xmemo cloud-skill add --file SKILL.md|--dir <folder> [--publish --yes] [--json]');
     writeLine(io.stdout, '  xmemo cloud-skill list [--team <id>] [--json]');
     writeLine(io.stdout, '  xmemo cloud-skill show <skill-id> [--draft] [--json]');
+    writeLine(io.stdout, '  xmemo cloud-skill render <skill-id>|--slug <slug> [--format <format>] [--revision <revision>] [--team <id>] [--json]');
     writeLine(io.stdout, '  xmemo cloud-skill update <skill-id> --from <view.json> --file|--dir ... [--json]');
     writeLine(io.stdout, '  xmemo cloud-skill run <skill-id> [--script <path>] --input <args.json> --from <view.json> --yes [--json]');
     return 0;
@@ -28,6 +32,7 @@ export async function cloudSkillCommand(args, io) {
   if (subcommand === 'add') return await run('cloud-skill.add', args.slice(1), io, addSkill);
   if (subcommand === 'list') return await run('cloud-skill.list', args.slice(1), io, listSkills);
   if (subcommand === 'show') return await run('cloud-skill.show', args.slice(1), io, showSkill, preflightReceiptOut);
+  if (subcommand === 'render') return await run('cloud-skill.render', args.slice(1), io, renderSkill);
   if (subcommand === 'update') return await run('cloud-skill.update', args.slice(1), io, updateSkill);
   if (subcommand === 'run') return await run('cloud-skill.run', args.slice(1), io, runSkill);
   throw new UsageError(`Unknown cloud-skill command: ${subcommand}`);
@@ -51,8 +56,7 @@ async function addSkill(args, io, context) {
   });
   if (publish) await confirmRemoteAction(args, io, 'Publish this Cloud Skill?');
   const response = await context.client.request({
-    method: 'POST', path: '/v1/skills/create', body, sideEffect: true,
-    operation: { contractRequired: true, name: 'Cloud Skill create-only' }
+    method: 'POST', path: '/v1/skills/create', body, sideEffect: true
   });
   assertWriteReceipt(response.data);
   return { data: response.data, meta: { uploadManifest: manifest(files), warnings: [`Uploaded ${files.included.length} validated file(s); omitted paths were not sent.`] } };
@@ -88,11 +92,10 @@ async function updateSkill(args, io, context) {
   });
   if (publish) await confirmRemoteAction(args, io, 'Publish these Cloud Skill changes?');
   const response = await context.client.request({
-    method: 'PUT', path: `/v1/skills/${encodeURIComponent(skillId)}/content`, body, sideEffect: true,
-    operation: { contractRequired: true, name: 'Cloud Skill content-CAS update' }
+    method: 'PUT', path: `/v1/skills/${encodeURIComponent(skillId)}/content`, body, sideEffect: true
   });
   assertWriteReceipt(response.data);
-  return { data: response.data, meta: { uploadManifest: files ? manifest(files) : null, warnings: files ? [`Uploaded ${files.included.length} validated file(s); preservation of omitted paths requires the MOS-01 server contract.`] : [] } };
+  return { data: response.data, meta: { uploadManifest: files ? manifest(files) : null, warnings: files ? [`Uploaded ${files.included.length} validated file(s); omitted paths are preserved by the MOS-01 server contract.`] : [] } };
 }
 
 async function listSkills(args, io, context) {
@@ -129,6 +132,67 @@ async function showSkill(args, io, context) {
   const receipt = createReadReceipt({ baseUrl: context.baseUrl, resource: `cloud-skill:${skillId}`, scope: teamId ?? 'personal', revision: displayedRevision, latestRevision: latestRevision?.revision_id ?? detail.data?.skill?.latest_revision_id, revisionStatus: String(displayedRevisionData?.status ?? (showDraft ? 'draft' : 'published')).toLowerCase(), revisionKind: showDraft ? 'draft' : 'published' });
   if (optionValue(args, '--receipt-out')) await writeReadReceipt(optionValue(args, '--receipt-out'), receipt);
   return { data: { skill: detail.data?.skill, displayed_revision: displayedRevisionData, components: components.data, executable: !showDraft && scriptCandidates(components.data).length > 0 }, meta: { readReceipt: receipt, warnings: showDraft ? ['This is a maintenance view; run requires a published view.'] : latestRevision?.revision_id !== targetRevision ? ['A newer maintenance revision exists; use show --draft before update.'] : [] } };
+}
+
+async function renderSkill(args, io, context) {
+  assertKnownOptions(args, ['--slug', '--format', '--revision', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['skill_id', 'slug', 'format', 'revision', 'team_id']);
+  rejectInputFlagConflicts(input, [['--slug', 'slug'], ['--format', 'format'], ['--revision', 'revision'], ['--team', 'team_id']], args);
+  const positionalSkillId = positional(args);
+  if (positionalSkillId && input?.skill_id !== undefined) throw new UsageError('Cloud Skill ID cannot be supplied both positionally and in --input.');
+  const explicitSkillId = positionalSkillId ?? input?.skill_id ?? null;
+  const slug = optionValue(args, '--slug') ?? input?.slug ?? null;
+  if (explicitSkillId && slug) throw new UsageError('Provide either <skill-id> or --slug <slug>, not both.');
+  if (!explicitSkillId && !slug) throw new UsageError('cloud-skill render requires <skill-id> or --slug <slug>.');
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
+  const format = optionValue(args, '--format') ?? input?.format;
+  const revision = optionValue(args, '--revision') ?? input?.revision;
+  const skillId = explicitSkillId ?? await resolveSkillIdBySlug(context, slug, teamId);
+  const response = await context.client.request({
+    method: 'GET',
+    path: `/v1/skills/${encodeURIComponent(skillId)}/render`,
+    query: compact({ format, revision, team_id: teamId }),
+    retry: 'bounded'
+  });
+  const payload = response.data && typeof response.data === 'object' && !Array.isArray(response.data)
+    ? { ...response.data, untrusted_context: true }
+    : response.data;
+  return {
+    data: payload,
+    meta: { warnings: [UNTRUSTED_CONTEXT_WARNING] }
+  };
+}
+
+async function resolveSkillIdBySlug(context, rawSlug, teamId) {
+  const slug = String(rawSlug ?? '').trim();
+  if (!slug) throw new UsageError('--slug must not be empty.');
+  const response = await context.client.request({
+    method: 'GET',
+    path: '/v1/skills',
+    query: compact({ team_id: teamId }),
+    retry: 'bounded'
+  });
+  const skills = Array.isArray(response.data) ? response.data : (Array.isArray(response.data?.skills) ? response.data.skills : []);
+  let matches = skills.filter((item) => item && item.slug === slug);
+  if (matches.length === 0) {
+    matches = skills.filter((item) => item && item.name === slug);
+  }
+  if (matches.length === 0) {
+    throw new ServiceClientError(`Cloud Skill with slug "${slug}" not found.`, {
+      code: 'NOT_FOUND',
+      httpStatus: 404,
+      nextAction: 'Check the skill slug with `xmemo cloud-skill list` or pass an exact <skill-id>.'
+    });
+  }
+  if (matches.length > 1) {
+    throw new UsageError(`Multiple Cloud Skills matched slug "${slug}". Specify an exact <skill-id> instead.`);
+  }
+  const resolvedId = matches[0].skill_id ?? matches[0].id;
+  if (!resolvedId) {
+    throw new ServiceClientError(`Cloud Skill with slug "${slug}" has no valid ID.`, { code: 'INVALID_RESPONSE' });
+  }
+  return resolvedId;
 }
 
 async function runSkill(args, io, context) {
@@ -194,7 +258,7 @@ async function run(command, args, io, handler, preflight = null) {
 }
 
 function positional(args) {
-  const optionsWithValue = new Set(['--team', '--script', '--input', '--from', '--file', '--dir', '--name', '--slug', '--receipt-out', '--timeout-seconds', '--timeout-ms', '--deadline', '--base-url', '--url']);
+  const optionsWithValue = new Set(['--team', '--script', '--input', '--from', '--file', '--dir', '--name', '--slug', '--format', '--revision', '--receipt-out', '--timeout-seconds', '--timeout-ms', '--deadline', '--base-url', '--url']);
   const values = [];
   let endOfOptions = false;
   for (let index = 0; index < args.length; index += 1) {

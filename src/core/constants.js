@@ -5,6 +5,7 @@ export const LEGACY_COMMAND_NAME = 'memory-os';
 export { CLI_VERSION } from './version.js';
 export const DEFAULT_SERVICE_URL = 'https://xmemo.dev';
 export const TOKEN_ENV_VAR = 'XMEMO_KEY';
+export const API_KEY_ENV_VAR = 'MEMORY_OS_API_KEY';
 export const LEGACY_TOKEN_ENV_VAR = 'MEMORY_OS_MCP_TOKEN';
 export const AGENT_ID_ENV_VAR = 'XMEMO_AGENT_ID';
 export const AGENT_INSTANCE_ENV_VAR = 'XMEMO_AGENT_INSTANCE_ID';

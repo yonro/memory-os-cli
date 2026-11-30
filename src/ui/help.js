@@ -42,9 +42,9 @@ export function writeHelp(io) {
   writeLine(io.stdout, '      Build a bounded context pack for the task at hand.');
   writeLine(io.stdout, `  ${COMMAND_NAME} knowledge search|read|add|update ... [--json]`);
   writeLine(io.stdout, '      Query and manage structured knowledge bases.');
-  writeLine(io.stdout, `  ${COMMAND_NAME} dream preview|show|apply ... [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} dream preview|show|apply|list|digest|feed|cancel ... [--json]`);
   writeLine(io.stdout, '      Inspect memory consolidation and optimization previews.');
-  writeLine(io.stdout, `  ${COMMAND_NAME} cloud-skill list|show|run ... [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} cloud-skill list|show|render|add|update|run ... [--json]`);
   writeLine(io.stdout, '      Work with reviewed Cloud Skills.');
   writeLine(io.stdout, `  ${COMMAND_NAME} state save|restore ... [--json]`);
   writeLine(io.stdout, '      Manage task and workflow session state.');

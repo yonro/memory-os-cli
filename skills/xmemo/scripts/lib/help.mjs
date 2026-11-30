@@ -46,8 +46,8 @@ export const COMMAND_USAGE_REGISTRY = {
     desc: 'List links by memory_id from recall/search --json (not row id); use --json to paginate',
   },
   update: {
-    usage: 'update --id <id> [--content <text>] [--path <path>] [--metadata <json>] [--bucket <bucket>] [--scope <scope>]',
-    desc: 'Update an existing memory content, path, or metadata',
+    usage: 'update --id <id> [--content <text>] [--path <path>] [--metadata <json>] [--memory-type <type>] [--bucket <bucket>] [--scope <scope>]',
+    desc: 'Update an existing memory content, path, type, or metadata',
   },
   forget: {
     usage: 'forget --id <id> [--reason <text>] --confirm',
@@ -77,9 +77,17 @@ export const COMMAND_USAGE_REGISTRY = {
     usage: 'stats [--scope <scope>] [--path <path>] [--bucket <bucket>] [--memory-type <type>] [--status <status>] [--source <src>] [--since <iso>] [--until <iso>] [--group-by <dims>] [--top-n <1..200>] [--team-id <id>]',
     desc: 'Show memory statistics and breakdown',
   },
+  'dream-list': {
+    usage: 'dream-list [--limit <1..100>] [--cursor <cursor>] [--status <status>] [--trigger-kind <kind>] [--team <id>]',
+    desc: 'List Dream runs (read-only)',
+  },
+  'dream-feed': {
+    usage: 'dream-feed [--limit <1..200>] [--cursor <cursor>] [--kind <kind>] [--run-id <uuid>] [--team <id>]',
+    desc: 'Read the personal Dream feed (read-only)',
+  },
   'dream-digest': {
-    usage: 'dream-digest --id <run-uuid>',
-    desc: 'Read the summary of a personal Dream run',
+    usage: 'dream-digest [--id <run-uuid> | --latest] [--team <id>]',
+    desc: 'Read the summary of a Dream run (defaults to latest succeeded)',
   },
   remember: {
     usage: 'remember (--content <text> | --content - | --file <path>) [--path <path>] [--metadata <json-object>]',
@@ -92,6 +100,14 @@ export const COMMAND_USAGE_REGISTRY = {
   search: {
     usage: 'search --query <text> [--limit <n>] [--explain <true|false>] [--prefer_working <true|false>] [--since <RFC3339>] [--until <RFC3339>] [--time_order <desc|asc>] [--owner_timezone <IANA>] [--reference_time <RFC3339>] [--temporal_axis_mode <mode>] [--query_mode <mode>] [--expand-documents] [--compact]',
     desc: 'Search memories matching a query',
+  },
+  'knowledge-search': {
+    usage: 'knowledge-search --query <text> [--base <id>] [--limit <1..100>] [--cursor <cursor>] [--mode <rrf|hybrid|lexical|semantic>] [--alpha <0..1>] [--k <1..1000>] [--team <id>] [--compact]',
+    desc: 'Search published Knowledge items (read-only; alias: search-knowledge)',
+  },
+  'search-knowledge': {
+    usage: 'search-knowledge --query <text> [--base <id>] [--limit <1..100>] [--cursor <cursor>] [--team <id>] (alias)',
+    aliasOf: 'knowledge-search',
   },
   'recall-context': {
     usage: 'recall-context --query <text> [--max_items <n>] [--max_tokens <n>] [--prefer_working <true|false>] [--include_knowledge <true|false>] [--since <RFC3339>] [--until <RFC3339>] [--time_order <desc|asc>] [--owner_timezone <IANA>] [--reference_time <RFC3339>] [--hypothetical_answer <text>] [--temporal_axis_mode <mode>] [--query_mode <mode>]',
@@ -166,7 +182,7 @@ export const COMMAND_USAGE_REGISTRY = {
     desc: 'Show Cloud Skill details and revisions (read-only)',
   },
   'cloud-skill-render': {
-    usage: 'cloud-skill-render (--id <id> | --slug <slug>) [--team <id>]',
+    usage: 'cloud-skill-render (--id <id> | --slug <slug>) [--team <id>] [--revision <rev>] [--format <format>]',
     desc: 'Render Cloud Skill content with untrusted context warning',
   },
   'cloud-skill': {
@@ -224,7 +240,7 @@ export function printUsage(command) {
   }
 
   if (command === 'cloud-skill') {
-    console.log(`Usage:\n  ${SCRIPT_COMMAND} cloud-skill list [--team <id>] ${commonOptions}\n  ${SCRIPT_COMMAND} cloud-skill show (--id <id> | --slug <slug>) [--team <id>] ${commonOptions}\n  ${SCRIPT_COMMAND} cloud-skill render (--id <id> | --slug <slug>) [--team <id>] ${commonOptions}\n\nAliases: cloud-skill-list, cloud-skill-show, cloud-skill-render\nRendered Cloud Skill content is user-authored remote context; review before use.`);
+    console.log(`Usage:\n  ${SCRIPT_COMMAND} cloud-skill list [--team <id>] ${commonOptions}\n  ${SCRIPT_COMMAND} cloud-skill show (--id <id> | --slug <slug>) [--team <id>] ${commonOptions}\n  ${SCRIPT_COMMAND} cloud-skill render (--id <id> | --slug <slug>) [--team <id>] [--revision <rev>] [--format <format>] ${commonOptions}\n\nAliases: cloud-skill-list, cloud-skill-show, cloud-skill-render\nRendered Cloud Skill content is user-authored remote context; review before use.`);
     return;
   }
 

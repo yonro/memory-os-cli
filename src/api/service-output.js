@@ -12,8 +12,13 @@ export function writeHumanServiceResult(io, command, data, meta = {}) {
   if (command === 'restart.snapshot') return writeRestartSnapshot(io, data);
   if (command === 'cloud-skill.list') return writeCloudSkillList(io, data);
   if (command === 'knowledge.read') return writeKnowledgeRead(io, data);
+  if (command === 'dream.list') return writeDreamList(io, data);
   if (command === 'dream.show') return writeDreamShow(io, data);
+  if (command === 'dream.digest') return writeDreamDigest(io, data);
+  if (command === 'dream.feed') return writeDreamFeed(io, data);
+  if (command === 'dream.cancel') return writeDreamCancel(io, data);
   if (command === 'cloud-skill.show') return writeCloudSkillShow(io, data, meta);
+  if (command === 'cloud-skill.render') return writeCloudSkillRender(io, data, meta);
   if (command === 'cloud-skill.run') return writeCloudSkillRun(io, data);
   writeLine(io.stdout, `${command} completed.`);
   if (data !== undefined) writeLine(io.stdout, JSON.stringify(data, null, 2));
@@ -194,12 +199,70 @@ function writeKnowledgeRead(io, data) {
   if (item.item_id ?? item.id) writeLine(io.stdout, `ID: ${item.item_id ?? item.id} · Revision: ${item.current_revision_id ?? 'unknown'}`);
 }
 
+function writeDreamList(io, data) {
+  const runs = Array.isArray(data) ? data : Array.isArray(data?.runs) ? data.runs : Array.isArray(data?.items) ? data.items : [];
+  if (runs.length === 0) {
+    writeLine(io.stdout, 'No Dream runs found.');
+    return;
+  }
+  writeLine(io.stdout, `Found ${runs.length} Dream ${runs.length === 1 ? 'run' : 'runs'}:`);
+  for (const run of runs) {
+    const id = sanitizeTerminalOutput(run?.run_id ?? run?.id ?? 'unknown');
+    const status = sanitizeTerminalOutput(run?.status ?? 'unknown');
+    const createdAt = run?.created_at ? ` · ${sanitizeTerminalOutput(run.created_at)}` : '';
+    writeLine(io.stdout, `- ${id} · ${status}${createdAt}`);
+  }
+}
+
 function writeDreamShow(io, data) {
   const run = data?.run ?? {};
   const items = Array.isArray(data?.items) ? data.items : [];
   writeLine(io.stdout, `Dream run ${run.run_id ?? run.id ?? 'unknown'}: ${run.status ?? 'unknown'} · ${items.length} candidate(s).`);
   for (const item of items) writeLine(io.stdout, `- ${item.title ?? item.summary ?? item.id ?? 'Unnamed candidate'} [${item.id ?? 'unknown'}]`);
   if (items.length) writeLine(io.stdout, `Review and apply one: xmemo dream apply ${run.run_id ?? run.id} --item <candidate-id> --from <view.json>`);
+}
+
+function writeDreamDigest(io, data) {
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const digest = data?.digest ?? items[0] ?? null;
+  if (!digest) {
+    writeLine(io.stdout, 'No digest has been recorded for this Dream run.');
+    return;
+  }
+  writeLine(io.stdout, sanitizeTerminalOutput(digest.title || 'Dream run digest'));
+  if (digest.digest_summary !== undefined && digest.digest_summary !== null) {
+    const summaryText = typeof digest.digest_summary === 'string'
+      ? digest.digest_summary
+      : JSON.stringify(digest.digest_summary);
+    writeLine(io.stdout, sanitizeTerminalOutput(summaryText));
+  } else if (typeof digest.summary === 'string' && digest.summary) {
+    writeLine(io.stdout, sanitizeTerminalOutput(digest.summary));
+  } else if (items.length > 1) {
+    for (const item of items) {
+      writeLine(io.stdout, `- [${sanitizeTerminalOutput(item.kind ?? 'outcome')}] ${sanitizeTerminalOutput(item.title ?? item.summary ?? item.id ?? 'outcome')}`);
+    }
+  }
+}
+
+function writeDreamFeed(io, data) {
+  const items = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : Array.isArray(data?.feed) ? data.feed : [];
+  if (items.length === 0) {
+    writeLine(io.stdout, 'No Dream feed items found.');
+    return;
+  }
+  writeLine(io.stdout, `Dream feed (${items.length} ${items.length === 1 ? 'item' : 'items'}):`);
+  for (const item of items) {
+    const title = sanitizeTerminalOutput(item?.title ?? item?.summary ?? item?.id ?? 'Dream item');
+    const kind = item?.kind ? `[${sanitizeTerminalOutput(item.kind)}] ` : '';
+    writeLine(io.stdout, `- ${kind}${title}`);
+  }
+}
+
+function writeDreamCancel(io, data) {
+  const run = data?.run ?? data ?? {};
+  const id = sanitizeTerminalOutput(run?.run_id ?? run?.id ?? 'unknown');
+  const status = sanitizeTerminalOutput(run?.status ?? 'cancelled');
+  writeLine(io.stdout, `Dream run ${id}: ${status}.`);
 }
 
 function writeCloudSkillShow(io, data, meta) {
@@ -211,6 +274,20 @@ function writeCloudSkillShow(io, data, meta) {
   if (scripts.length) writeLine(io.stdout, `Scripts: ${scripts.join(', ')}`);
   else writeLine(io.stdout, 'This skill has readable instructions but no executable script.');
   for (const warning of meta.warnings ?? []) writeLine(io.stderr, `Warning: ${warning}`);
+}
+
+function writeCloudSkillRender(io, data, meta = {}) {
+  for (const warning of meta.warnings ?? []) writeLine(io.stderr, `Warning: ${warning}`);
+  const rendered = typeof data?.rendered_content === 'string'
+    ? data.rendered_content
+    : typeof data?.content === 'string'
+      ? data.content
+      : '';
+  writeLine(io.stdout, sanitizeTerminalOutput(rendered));
+}
+
+function sanitizeTerminalOutput(text) {
+  return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '');
 }
 
 function writeCloudSkillRun(io, data) {

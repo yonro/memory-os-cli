@@ -1,6 +1,7 @@
 ---
 name: xmemo-memory
-description: Persistent, user-owned memory for agents. Use the standalone runtime to remember, recall, search, preserve restart continuity, manage TODOs and expenses, inspect account overview, activity and stats diagnostics, read user Cloud Skills (read-only) and Dream-run digests (read-only), configure agent instructions, check for updates or upgrade runtime, or diagnose XMemo when MCP tools are unavailable. Not for codebase search, web search, or short-lived in-session notes.
+version: "1.1.54"
+description: Persistent, user-owned memory for agents. Use the standalone runtime to remember, recall, search memories or Knowledge (read-only), preserve restart continuity, manage TODOs and expenses, inspect account overview, activity and stats diagnostics, read user Cloud Skills (read-only) and Dream runs, feeds, and Dream-run digests (read-only), configure agent instructions, check for updates or upgrade runtime, or diagnose XMemo when MCP tools are unavailable. Not for codebase search, web search, or short-lived in-session notes.
 compatibility: Standalone use requires Node.js >= 22.22.0 and HTTPS access to xmemo.dev or an operator-configured trusted XMemo origin. Credentials can come from XMEMO_KEY, a managed store, or the consent-gated local credential file.
 metadata: '{"openclaw":{"requires":{"bins":["node"]},"primaryEnv":"XMEMO_KEY"}}'
 ---
@@ -56,6 +57,7 @@ Recall context before non-trivial work (a document-backed result is a stub; `rea
 ```text
 recall --query "<topic>" [--limit <n>] [--expand-documents] [--compact]
 search --query "<keywords>" [--limit <n>] [--expand-documents] [--compact]
+knowledge-search --query "<keywords>" [--base <kb-id>] [--mode <rrf|hybrid|lexical|semantic>] [--limit <n>]
 recall-context --query "<task>" [--include_knowledge true] [--since <RFC3339>] [--until <RFC3339>] [--time_order <desc|asc>] [--owner_timezone <IANA>] [--reference_time <RFC3339>] [--hypothetical_answer <text>]
 ```
 
@@ -70,7 +72,7 @@ remember --content "Convention or decision" [--path "<path>"] [--metadata '{"k":
 remember --content - [--path "<path>"]
 remember --file <file> [--path "<path>"]
 read --id <id> [--offset <n>] [--limit <n>]
-update --id <id> [--content "<new text>"] [--path "<path>"] [--metadata '{"revised":true}']
+update --id <id> [--content "<new text>"] [--path "<path>"] [--memory-type <type>] [--metadata '{"revised":true}']
 ```
 
 Bounded to 512 KiB. Symlinks must resolve to regular files. Missing records return 404; invalid inputs exit code 1 with zero network requests (see [references/command-details.md](references/command-details.md)).
@@ -125,9 +127,10 @@ Every command provided by the bundled Skill entrypoint, its primary purpose, and
 | `remember` | Save memory (text/stdin/file) | [Details][cmd] |
 | `recall` | Recall memories by query | [Details][mem] |
 | `search` | Keyword memory search | [Details][mem] |
+| `knowledge-search` | Read-only Knowledge search (alias: `search-knowledge`) | [Details][cmd] |
 | `read` | Read memory or document by ID | [Details][cmd] |
 | `relationships` | List memory relationship links | [Details][cmd] |
-| `update` | In-place memory update | [Details][cmd] |
+| `update` | In-place memory update (`--content`, `--path`, `--memory-type`, `--metadata`) | [Details][cmd] |
 | `forget` | Soft-delete record (`--confirm`) | [Details][cmd] |
 | `restore` | Restore soft-deleted memory (`--confirm`) | [Details][cmd] |
 | `recall-context` | Assemble prompt context | [Details][cmd] |
@@ -145,14 +148,16 @@ Every command provided by the bundled Skill entrypoint, its primary purpose, and
 | `overview` | Memory & storage totals (read-only) | [Details][led] |
 | `activity` | Recent activity (read-only) | [Details][led] |
 | `stats` | Memory statistics (read-only) | [Details][led] |
-| `dream-digest` | Dream run digest (read-only) | [Details][cmd] |
+| `dream-list` | List Dream runs (read-only) | [Details][cmd] |
+| `dream-feed` | Read Dream feed items (read-only) | [Details][cmd] |
+| `dream-digest` | Read latest or selected Dream run digest (read-only) | [Details][cmd] |
 | `doctor` | Runtime health diagnosis | [Details][trn] |
 | `profile` | Print recommended agent instructions | [agent-profile.md](references/agent-profile.md) |
 | `version` | Check Skill updates (`--check`) | [Details][run] |
 | `upgrade` | Print update commands | [Details][run] |
 | `cloud-skill-list` | List Cloud Skills (read-only) | [Details][cmd] |
 | `cloud-skill-show` | Show Cloud Skill (read-only) | [Details][cmd] |
-| `cloud-skill-render` | Render Cloud Skill (alias: `cloud-skill`) | [Details][cmd] |
+| `cloud-skill-render` | Render Cloud Skill (read-only, alias: `cloud-skill`) | [Details][cmd] |
 | `login` | Device login (`--allow-plaintext`) | [Details][auth] |
 | `register` | Sandbox registration | [Details][auth] |
 | `auth` | Manage credentials & sandbox tokens | [Details][auth] |
@@ -192,9 +197,9 @@ Write a profile block only after the user explicitly approves the exact block sh
 | Code | Meaning | Next action |
 |:---:|:---|:---|
 | `0` | Success (operation succeeded, empty state, `--help`, `--version`) | Proceed with next task |
-| `1` | Invalid input (validation failure, missing `--confirm`, HTTP 4xx) | Check parameters or resource ID |
-| `2` | Missing, expired, or rejected credential (HTTP 401/403) | Run `login --allow-plaintext` or configure `XMEMO_KEY` |
-| `3` | Server/network error (HTTP 5xx, connection refused, timeout) | Retry with backoff or check `doctor --anonymous` |
+| `1` | Invalid input, missing `--confirm`, commercial plan/capacity/quota refusal, or HTTP 4xx | Check parameters, resource ID, or account limits at `https://xmemo.dev/me` |
+| `2` | Missing, expired, or rejected credential / scope (HTTP 401/403 auth denial) | Run `login --allow-plaintext` or configure `XMEMO_KEY` |
+| `3` | Server/network error or transient rate/readiness refusal (HTTP 5xx, retryable 409/429) | Retry with backoff or check `doctor --anonymous` |
 
 When a command returns exit code 2 with "No XMemo credential found", follow First Successful Run above.
 

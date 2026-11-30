@@ -44,6 +44,44 @@ export async function verifyTokenWithMcp(baseUrl, token, timeoutMs, io) {
   }
 }
 
+export async function fetchConnectionUsage(baseUrl, token, timeoutMs, io) {
+  if (typeof io.fetch !== 'function') return null;
+  const url = endpointUrl(baseUrl, '/v1/me/agents');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await io.fetch(url, {
+      method: 'GET',
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${token}`,
+        'user-agent': `XMemo-CLI/${CLI_VERSION} (+https://github.com/yonro/memory-os-cli)`
+      },
+      redirect: 'error',
+      signal: controller.signal
+    });
+    if (!response?.ok || typeof response.json !== 'function') return null;
+    const payload = await response.json();
+    const raw = payload?.connection_usage;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (!Number.isInteger(raw.used) || !Number.isInteger(raw.limit)) return null;
+    return {
+      used: raw.used,
+      limit: raw.limit,
+      atLimit: raw.at_limit === true,
+      overLimit: raw.over_limit === true,
+      breakdown: typeof raw.breakdown === 'string' ? raw.breakdown : 'unavailable',
+      categories: raw.categories && typeof raw.categories === 'object' && !Array.isArray(raw.categories) ? raw.categories : null,
+      refreshHeld: Number.isInteger(raw.refresh_held) ? raw.refresh_held : null,
+      unlisted: Number.isInteger(raw.unlisted) ? raw.unlisted : null
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function probe(url, timeoutMs, io) {
   if (typeof io.fetch !== 'function') {
     return { url, ok: false, error: 'fetch unavailable in this Node runtime' };
@@ -118,11 +156,34 @@ export async function postJson(url, payload, timeoutMs, io, options = {}) {
       redirect: 'error',
       signal: controller.signal
     });
-    const responsePayload = await response.json();
+    let responsePayload = null;
+    try {
+      responsePayload = await response.json();
+    } catch {
+      if (response.ok) {
+        throw new UsageError(`Invalid JSON response from ${url}`);
+      }
+    }
     if (!response.ok) {
-      const error = responsePayload?.error ?? responsePayload?.detail ?? `HTTP ${response.status}`;
-      if (options.allowDevicePending && (error === 'authorization_pending' || error === 'slow_down')) {
-        return { error };
+      const error = typeof responsePayload?.error === 'string'
+        ? responsePayload.error
+        : typeof responsePayload?.detail === 'string'
+          ? responsePayload.detail
+          : responsePayload?.detail && typeof responsePayload.detail === 'object'
+            ? (responsePayload.detail.message ?? responsePayload.detail.code ?? JSON.stringify(responsePayload.detail))
+            : `HTTP ${response.status}`;
+      if (options.allowDevicePending) {
+        if (error === 'authorization_pending' || error === 'slow_down') {
+          return { ...responsePayload, error };
+        }
+        if (response.status < 500 && responsePayload && typeof responsePayload === 'object' && (
+          responsePayload.error !== undefined
+          || responsePayload.error_description !== undefined
+          || responsePayload.detail !== undefined
+          || responsePayload.code !== undefined
+        )) {
+          return { ...responsePayload, _httpStatus: response.status };
+        }
       }
       throw new UsageError(`Request failed with HTTP ${response.status}: ${url} (${error})`);
     }

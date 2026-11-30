@@ -53,6 +53,8 @@ function createMockServer() {
         res.end(JSON.stringify({ ok: true, revoked: true }));
       } else if (url.includes('/v1/auth/token/validate')) {
         res.end(JSON.stringify({ ok: true, valid: true, expires_at: new Date(Date.now() + 86400000).toISOString() }));
+      } else if (url.includes('/v1/me/agents')) {
+        res.end(JSON.stringify({ ok: true, agents: [], connection_usage: { used: 1, limit: 5, at_limit: false, over_limit: false, breakdown: 'complete' } }));
       } else if (url.includes('/v1/agents/status')) {
         res.end(JSON.stringify({ ok: true, status: 'active', agent_id: 'agent-123' }));
       } else if (url.includes('/v1/agents/bind/')) {
@@ -67,6 +69,12 @@ function createMockServer() {
         res.end(JSON.stringify({ ok: true, skills: [{ skill_id: 's1' }] }));
       } else if (url.includes('/v1/me/dream/runs/')) {
         res.end(JSON.stringify({ ok: true, items: [{ kind: 'digest', digest_summary: 'All good' }] }));
+      } else if (url.includes('/v1/me/dream/runs')) {
+        res.end(JSON.stringify({ ok: true, items: [{ run_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', status: 'succeeded' }], next_cursor: null }));
+      } else if (url.includes('/v1/me/dream/feed')) {
+        res.end(JSON.stringify({ ok: true, items: [{ kind: 'digest', run_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', title: 'Digest' }], next_cursor: null }));
+      } else if (url.includes('/v1/knowledge/search')) {
+        res.end(JSON.stringify({ ok: true, results: [{ knowledge_item_id: 'ki-1', title: 'Doc', snippet: 'text' }], next_cursor: null }));
       } else if (url.includes('/v1/restart/snapshot')) {
         res.end(JSON.stringify({ ok: true, snapshot_id: 'snap-1', status: 'saved' }));
       } else if (url.includes('/v1/restart/restore')) {

@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { stringValue } from '../core/args.js';
 import {
+  API_KEY_ENV_VAR,
   CLI_VERSION,
   DEVICE_LOGIN_START_PATH,
   DEVICE_LOGIN_TOKEN_PATH,
@@ -54,6 +55,8 @@ export async function startDeviceLogin(baseUrl, timeoutMs, io, requestedScopes =
   const payload = await postJson(endpointUrl(baseUrl, DEVICE_LOGIN_START_PATH), {
     client_id: PACKAGE_NAME,
     cli_version: CLI_VERSION,
+    client_version: CLI_VERSION,
+    surface: 'cli',
     token_type: 'mcp_token',
     scopes
   }, timeoutMs, io);
@@ -95,8 +98,8 @@ export async function pollDeviceLogin(baseUrl, start, loginTimeoutMs, httpTimeou
     }
 
     const error = stringValue(payload, ['error']);
-    if (error && error !== 'authorization_pending' && error !== 'slow_down') {
-      throw new UsageError(`Device login failed: ${error}`);
+    if ((error && error !== 'authorization_pending' && error !== 'slow_down') || payload?._httpStatus >= 400) {
+      throw new UsageError(formatDeviceLoginError(payload, error));
     }
     if (options.pollOnce) {
       throw new UsageError('Device login is still pending.');
@@ -108,6 +111,47 @@ export async function pollDeviceLogin(baseUrl, start, loginTimeoutMs, httpTimeou
   }
 
   throw new UsageError('Device login expired before authorization completed.');
+}
+
+function sanitizeDeviceText(value) {
+  return String(value ?? '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u001f\u007f-\u009f]/gu, ' ')
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 400);
+}
+
+function formatDeviceLoginError(payload, rawError) {
+  const detailObj = payload?.detail && typeof payload.detail === 'object' && !Array.isArray(payload.detail)
+    ? payload.detail
+    : null;
+  const serviceCode = stringValue(payload, ['code'])
+    ?? (detailObj ? stringValue(detailObj, ['code']) ?? stringValue(detailObj, ['error_code']) : null);
+  const reason = detailObj ? stringValue(detailObj, ['reason']) : stringValue(payload, ['reason']);
+  const rawDescription = stringValue(payload, ['error_description'])
+    ?? (typeof payload?.detail === 'string'
+      ? payload.detail
+      : detailObj
+        ? (stringValue(detailObj, ['message']) ?? (serviceCode && reason ? `${serviceCode} (${reason})` : serviceCode ?? reason))
+        : null)
+    ?? stringValue(payload, ['message']);
+  const label = sanitizeDeviceText(rawError ?? serviceCode ?? `HTTP ${payload?._httpStatus ?? 400}`) || 'unknown_error';
+  const description = sanitizeDeviceText(rawDescription);
+  const combined = `${label} ${serviceCode ?? ''} ${reason ?? ''} ${description}`.toLowerCase();
+  const isCapacityExceeded = serviceCode === 'inventory_capacity_exceeded'
+    || reason === 'quota_exhausted'
+    || combined.includes('inventory_capacity_exceeded')
+    || combined.includes('capacity_exceeded')
+    || combined.includes('quota_exhausted')
+    || combined.includes('connection limit');
+  const baseMessage = description && description !== label
+    ? `Device login failed (${label}): ${description}`
+    : `Device login failed: ${label}`;
+  if (isCapacityExceeded) {
+    return `${baseMessage.replace(/\.?$/, '.')} Disconnect unused agent connections in the XMemo Console (/me) or upgrade your plan, then retry \`xmemo login\`.`;
+  }
+  return baseMessage;
 }
 
 export async function storeTokenFromStdin(io, metadata = {}, options = {}) {
@@ -176,8 +220,14 @@ export function formatAccount(account) {
   return account.email && account.displayName ? `${account.displayName} <${account.email}>` : label;
 }
 
+export function resolveEnvironmentToken(env) {
+  const candidate = env?.[TOKEN_ENV_VAR] || env?.[API_KEY_ENV_VAR] || env?.[LEGACY_TOKEN_ENV_VAR] || '';
+  const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+  return trimmed || null;
+}
+
 export async function resolveCredentialToken(env) {
-  const environmentToken = env[TOKEN_ENV_VAR] ?? env[LEGACY_TOKEN_ENV_VAR];
+  const environmentToken = resolveEnvironmentToken(env);
   if (environmentToken) {
     return environmentToken;
   }

@@ -63,7 +63,7 @@ import { handleVersionCheck } from './lib/update-check.mjs';
 import { handleUpgrade } from './commands/upgrade.mjs';
 import { handleCloudSkill } from './commands/cloud-skill.mjs';
 
-const SKILL_VERSION = '1.1.53';
+const SKILL_VERSION = '1.1.54';
 
 async function main() {
   let { command, subcommand, positionals, options, flags } = parseArgs(process.argv.slice(2));
@@ -72,6 +72,11 @@ async function main() {
     command = 'auth';
     subcommand = 'status';
     positionals = ['auth', 'status', ...positionals.slice(1)];
+  }
+
+  if (command === 'search-knowledge') {
+    command = 'knowledge-search';
+    positionals = ['knowledge-search', ...positionals.slice(1)];
   }
 
   if (command === 'cloud-skill') {
@@ -188,7 +193,7 @@ async function main() {
 
   // 5. Formal credential commands
   const authCtx = { ...ctx, credential, token };
-  if (['restart-snapshot', 'restart-restore', 'recall-context', 'read', 'relationships', 'restore', 'update', 'forget', 'remember', 'recall', 'search'].includes(command)) {
+  if (['restart-snapshot', 'restart-restore', 'recall-context', 'read', 'relationships', 'restore', 'update', 'forget', 'remember', 'recall', 'search', 'knowledge-search'].includes(command)) {
     await handleMemory(authCtx);
     return;
   }
@@ -198,7 +203,7 @@ async function main() {
     return;
   }
 
-  if (['overview', 'activity', 'stats', 'dream-digest'].includes(command)) {
+  if (['overview', 'activity', 'stats', 'dream-list', 'dream-feed', 'dream-digest'].includes(command)) {
     await handleAccount(authCtx);
     return;
   }

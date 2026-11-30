@@ -32,7 +32,7 @@ test('XMemo Skill describes standalone CLI-backed runtime selection', async () =
   const memoryOps = (await readFile(path.join(repoRoot, 'skills/xmemo/references/memory-operations.md'), 'utf8')).replace(/\r\n/g, '\n');
   const authSetup = (await readFile(path.join(repoRoot, 'skills/xmemo/references/auth-setup.md'), 'utf8')).replace(/\r\n/g, '\n');
 
-  assert.match(skill, /^---\nname: xmemo-memory\ndescription: .+\ncompatibility: .+\nmetadata: .+\n---\n/);
+  assert.match(skill, /^---\nname: xmemo-memory\nversion: "1\.1\.54"\ndescription: .+\ncompatibility: .+\nmetadata: .+\n---\n/);
   assert.match(skill, /"requires":\{"bins":\["node"\]\},"primaryEnv":"XMEMO_KEY"/);
   assert.match(skill, /read user Cloud Skills \(read-only\)/i);
   const description = skill.match(/^description: (.+)$/m)?.[1] ?? '';
@@ -402,7 +402,14 @@ test('bounded-read module exports expected functions and bounded constants', () 
 
 test('R1: getStoredCredential trims XMEMO_KEY and treats empty/whitespace as unset', async () => {
   const origKey = process.env.XMEMO_KEY;
+  const origHome = process.env.HOME;
+  const origUserProfile = process.env.USERPROFILE;
+  const isolatedHome = await mkdtemp(path.join(os.tmpdir(), 'xmemo-r1-home-'));
   try {
+    process.env.HOME = isolatedHome;
+    process.env.USERPROFILE = isolatedHome;
+    // Note: core.mjs evaluates credentialsPath at import time from os.homedir(),
+    // so run the empty-env check in a child process with isolated HOME.
     process.env.XMEMO_KEY = 'my-token\n';
     const cred1 = await getStoredCredential();
     assert.deepEqual(cred1, {
@@ -419,15 +426,48 @@ test('R1: getStoredCredential trims XMEMO_KEY and treats empty/whitespace as uns
       storage: 'environment',
     });
 
-    process.env.XMEMO_KEY = '   \n\t  ';
-    const cred3 = await getStoredCredential();
-    assert.equal(cred3, null);
+    const childOut = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { getStoredCredential } from './skills/xmemo/scripts/lib/auth-state.mjs';
+           const cred = await getStoredCredential();
+           process.stdout.write(JSON.stringify(cred));`,
+        ],
+        {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            HOME: isolatedHome,
+            USERPROFILE: isolatedHome,
+            XMEMO_KEY: '   \n\t  ',
+          },
+        },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code !== 0) reject(new Error(`Child exited ${code}: ${stderr}`));
+        else resolve(stdout);
+      });
+    });
+    assert.equal(JSON.parse(childOut), null);
   } finally {
     if (origKey !== undefined) {
       process.env.XMEMO_KEY = origKey;
     } else {
       delete process.env.XMEMO_KEY;
     }
+    if (origHome !== undefined) process.env.HOME = origHome;
+    else delete process.env.HOME;
+    if (origUserProfile !== undefined) process.env.USERPROFILE = origUserProfile;
+    else delete process.env.USERPROFILE;
+    await rm(isolatedHome, { recursive: true, force: true });
   }
 });
 

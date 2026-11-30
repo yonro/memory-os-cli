@@ -14,8 +14,9 @@ const common = Object.freeze({
 const INPUT_COMMANDS = new Set([
   'memory.add', 'memory.search', 'memory.read', 'memory.delete', 'memory.restore', 'context.recall', 'state.save', 'state.restore',
   'restart.snapshot', 'restart.restore', 'knowledge.add', 'knowledge.search',
-  'knowledge.read', 'knowledge.update', 'dream.preview', 'dream.show', 'dream.apply',
-  'cloud-skill.add', 'cloud-skill.list', 'cloud-skill.show', 'cloud-skill.update', 'cloud-skill.run'
+  'knowledge.read', 'knowledge.update',
+  'dream.preview', 'dream.list', 'dream.show', 'dream.digest', 'dream.feed', 'dream.apply', 'dream.cancel',
+  'cloud-skill.add', 'cloud-skill.list', 'cloud-skill.show', 'cloud-skill.render', 'cloud-skill.update', 'cloud-skill.run'
 ]);
 
 const option = (type, description) => ({ type, description });
@@ -39,11 +40,16 @@ const COMMAND_OPTIONS = Object.freeze({
   'knowledge.read': { '<item-id>': option('id', 'Knowledge item ID.'), '--offset': option('integer>=0', 'Content page offset.'), '--limit-chars': option('integer>0', 'Characters per page limit.'), '--receipt-out': option('path', 'Save read receipt only, without content or credentials.'), '--team': option('id', 'Team ID.') },
   'knowledge.update': { '<item-id>': option('id', 'Knowledge item ID.'), '--from': option('path', 'knowledge read JSON file.'), '--text': option('string', 'New content text.'), '--file': option('path', 'New content text file.'), '--document': option('id', 'Same-source Document ID.'), '--document-version': option('integer>0', 'Document version.'), '--publish': option('boolean', 'Update live content or publish draft.'), '--yes': option('boolean', 'Confirm publish.'), '--team': option('id', 'Team ID.') },
   'dream.preview': { '--window-days': option('1..365', 'Lookback window in days.'), '--wait': option('boolean', 'Wait locally for completion.'), '--wait-timeout': option('integer>0', 'Local wait timeout limit.'), '--idempotency-key': option('string', 'Stable deduplication key.'), '--team': option('id', 'Team ID.') },
+  'dream.list': { '--limit': option('integer>0', 'Maximum Dream runs to return.'), '--team': option('id', 'Team ID.') },
   'dream.show': { '<run-id>': option('id', 'Dream run ID.'), '--wait': option('boolean', 'Wait locally for completion.'), '--wait-timeout': option('integer>0', 'Local wait timeout limit.'), '--receipt-out': option('path', 'Save receipt only, without content or credentials.'), '--team': option('id', 'Team ID.') },
+  'dream.digest': { '<run-id>': option('id', 'Dream run ID.'), '--kind': option('string', 'Outcome kind filter (defaults to digest).'), '--limit': option('integer>0', 'Maximum outcomes to return.'), '--offset': option('integer>=0', 'Outcome pagination offset.'), '--team': option('id', 'Team ID.') },
+  'dream.feed': { '--limit': option('integer>0', 'Maximum Dream feed items to return.'), '--team': option('id', 'Team ID.') },
   'dream.apply': { '<run-id>': option('id', 'Dream run ID.'), '--item': option('id', 'Candidate item ID.'), '--from': option('path', 'dream show JSON file.'), '--yes': option('boolean', 'Confirm apply.'), '--team': option('id', 'Team ID.') },
+  'dream.cancel': { '<run-id>': option('id', 'Dream run ID.'), '--yes': option('boolean', 'Confirm cancellation.'), '--team': option('id', 'Team ID.') },
   'cloud-skill.add': { '--file': option('SKILL.md', 'Single file skill.'), '--dir': option('directory', 'Skill directory.'), '--name': option('string', 'Display name.'), '--slug': option('string', 'Unique slug.'), '--publish': option('boolean', 'Request publish.'), '--yes': option('boolean', 'Confirm publish.'), '--team': option('id', 'Team ID.') },
   'cloud-skill.list': { '--team': option('id', 'Team ID.') },
   'cloud-skill.show': { '<skill-id>': option('id', 'Skill ID.'), '--draft': option('boolean', 'Read latest maintenance draft.'), '--receipt-out': option('path', 'Save receipt only.'), '--team': option('id', 'Team ID.') },
+  'cloud-skill.render': { '<skill-id>': option('id', 'Skill ID.'), '--slug': option('string', 'Resolve skill by slug or name.'), '--format': option('string', 'Rendered output format.'), '--revision': option('string', 'Explicit revision selector.'), '--team': option('id', 'Team ID.') },
   'cloud-skill.update': { '<skill-id>': option('id', 'Skill ID.'), '--file': option('SKILL.md', 'Single file skill.'), '--dir': option('directory', 'Skill directory.'), '--from': option('path', 'cloud-skill show JSON file.'), '--publish': option('boolean', 'Request publish.'), '--yes': option('boolean', 'Confirm publish.'), '--team': option('id', 'Team ID.') },
   'cloud-skill.run': { '<skill-id>': option('id', 'Skill ID.'), '--script': option('logical-path', 'Explicit script entrypoint.'), '--input': option('path', 'JSON file containing input_args.'), '--from': option('path', 'published show JSON file.'), '--yes': option('boolean', 'Confirm remote execution.'), '--timeout-seconds': option('1..60', 'Script execution timeout limit; compatible with --execution-timeout 30s.'), '--team': option('id', 'Team ID.') }
 });
@@ -57,6 +63,7 @@ const CONFIRMATION = Object.freeze({
   'knowledge.add': { when: 'publish=true', flag: '--yes' },
   'knowledge.update': { when: 'publish=true', flag: '--yes' },
   'dream.apply': { when: 'always', flag: '--yes' },
+  'dream.cancel': { when: 'always', flag: '--yes' },
   'cloud-skill.add': { when: 'publish=true', flag: '--yes' },
   'cloud-skill.update': { when: 'publish=true', flag: '--yes' },
   'cloud-skill.run': { when: 'always', flag: '--yes' }

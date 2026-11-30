@@ -22,6 +22,10 @@ import { describeError } from '../skills/xmemo/scripts/lib/error-text.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skillScript = path.join(repoRoot, 'skills/xmemo/scripts/xmemo-skill.mjs');
+const defaultIsolatedHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-standalone-default-home-'));
+test.after(async () => {
+  await fs.rm(defaultIsolatedHome, { recursive: true, force: true });
+});
 
 test('skill script recall-context calls the bounded direct REST endpoint', async () => {
   const testServer = createTestServer();
@@ -480,10 +484,11 @@ async function runScript(args, options = {}) {
       : (options.isTty !== undefined
           ? (options.isTty ? '1' : '0')
           : (options.env?.XMEMO_FORCE_TTY ?? '1'));
+    const effectiveHome = options.homeDir || defaultIsolatedHome;
     const childEnv = {
       ...process.env,
-      HOME: options.homeDir || process.env.HOME,
-      USERPROFILE: options.homeDir || process.env.USERPROFILE,
+      HOME: effectiveHome,
+      USERPROFILE: effectiveHome,
       XMEMO_BASE_URL: options.baseUrl,
       XMEMO_TRUSTED_ORIGIN: options.baseUrl && new URL(options.baseUrl).origin,
       XMEMO_KEY: options.env?.XMEMO_KEY,
@@ -1954,10 +1959,13 @@ test('skill script auth status verification checks endpoint', async () => {
   assert.match(res.stdout, /Status: Logged in \(verified\)/);
   assert.match(res.stdout, /memory:read, memory:write/);
 
-  assert.equal(testServer.requests.length, 1);
+  assert.equal(testServer.requests.length, 2);
   assert.equal(testServer.requests[0].url, '/v1/auth/token/validate');
   assert.equal(testServer.requests[0].method, 'GET');
   assert.equal(testServer.requests[0].headers.authorization, 'Bearer secret-token-key');
+  assert.equal(testServer.requests[1].url, '/v1/me/agents');
+  assert.equal(testServer.requests[1].method, 'GET');
+  assert.equal(testServer.requests[1].headers.authorization, 'Bearer secret-token-key');
 
   const aliasRes = await runScript(['auth-status', '--verify'], {
     baseUrl,
@@ -1965,7 +1973,10 @@ test('skill script auth status verification checks endpoint', async () => {
   });
   assert.equal(aliasRes.code, 0);
   assert.match(aliasRes.stdout, /Status: Logged in \(verified\)/);
-  assert.equal(testServer.requests.at(-1).url, '/v1/auth/token/validate');
+  assert.deepEqual(
+    testServer.requests.slice(-2).map((r) => r.url),
+    ['/v1/auth/token/validate', '/v1/me/agents'],
+  );
 
   await testServer.stop();
 });

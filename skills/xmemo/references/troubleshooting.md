@@ -112,9 +112,12 @@ If this fails:
 - Try an explicit base URL: `node scripts/xmemo-skill.mjs doctor --base-url https://xmemo.dev`.
 - Increase the per-request timeout only when the service is known to be slow:
   `node scripts/xmemo-skill.mjs doctor --timeout-ms 60000`.
-- Custom service origins must use HTTPS. Plain HTTP is accepted only for
-  localhost/loopback development, and authenticated commands warn before sending
-  a credential to a non-default origin.
+- Custom service origins must use HTTPS (plain HTTP is accepted only for
+  localhost/loopback development). Since Skill `1.1.51+`, credential-bearing
+  requests to any non-default origin are blocked unless the operator sets
+  `XMEMO_TRUSTED_ORIGIN` to the exact destination origin (e.g.,
+  `XMEMO_TRUSTED_ORIGIN=https://xmemo.internal.example`). Managed secret stores
+  (`openclaw-secret`, `muse-vault`) remain strictly bound to `https://xmemo.dev`.
 
 ## 5. Common errors
 
@@ -123,6 +126,10 @@ If this fails:
 | `No XMemo credential found` | Not logged in | Set `XMEMO_KEY`, or run `node scripts/xmemo-skill.mjs login --allow-plaintext` |
 | `Refusing unencrypted credential storage` | Missing explicit consent | Prefer `XMEMO_KEY`, or rerun the credential-writing command with `--allow-plaintext` |
 | `Authentication failed (HTTP 401)` / `Invalid or expired token` (exit 2) | Formal token expired or revoked (local credential file stores no token expiry) | Run `node scripts/xmemo-skill.mjs login --allow-plaintext` (or refresh `XMEMO_KEY`); verify with `auth status --verify` |
+| `Refusing to send XMemo credentials to untrusted origin` / custom `--base-url` blocked | Custom origin is not authorized by `XMEMO_TRUSTED_ORIGIN` (`1.1.51+` origin guard), or a managed secret store is active | Verify the deployment URL with the operator, then set `XMEMO_TRUSTED_ORIGIN` to the exact HTTPS origin (`https://host[:port]`), or omit `--base-url` to use `https://xmemo.dev` |
+| `inventory_capacity_exceeded` (HTTP 409 or device login refusal, exit 1) | Active agent connection slots or account inventory capacity reached its plan limit | Run `auth status --verify` to inspect `Connections: <used>/<limit>`, then disconnect unused agent connections or upgrade your plan at `https://xmemo.dev/me` |
+| `usage_capacity_exceeded` (HTTP 429, exit 1) or commercial plan/BYODB refusal (`usage_feature_denied`, `byodb_plan_required_for_write`, HTTP 403, exit 1) | Account quota exhausted or plan entitlement required (distinct from an expired token) | Do not repeatedly re-login; review plan quota, entitlements, or BYODB status at `https://xmemo.dev/me` |
+| `usage_rate_exceeded` (HTTP 429, exit 3) or `inventory_authority_incomplete` / `inventory_census_incomplete` (HTTP 409, exit 3) | Transient rate limit or temporary inventory readiness check | Wait for `retry_after_seconds` (if reported) and retry with backoff |
 | Restart command is missing from `agent-discovery` operations | That list covers only the generic `/v1/skill/operations` dispatcher; restart continuity uses dedicated protected routes | Use the bundled Skill command with a formal credential; do not infer access from discovery alone or test by creating a real snapshot |
 | `Restart snapshot not found` | The requested ID/session is unavailable in the current scope | Omit the selector to restore the latest accessible snapshot, or run `restart-snapshot` first |
 | Restart command reports temporary access | Temporary sandboxes expose only memory save/recall/search | Complete formal account claim/login, then retry |

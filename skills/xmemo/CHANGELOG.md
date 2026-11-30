@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 1.1.54
+
+- Parse structured commercial `403`, `409`, and `429` refusal payloads (`detail.code`, `detail.reason`, `detail.retryable`, `retry_after_seconds`) with actionable remediation (`https://xmemo.dev/me`) and accurate exit-code mapping without mislabeling plan or quota refusals as expired tokens.
+- Forward `--team` (`?team_id=...`) on `cloud-skill-show` and `cloud-skill-render`, and add read-only `--revision` and `--format` query flags to `cloud-skill-render`.
+- Send `{ client_version, surface: 'skill' }` during device login, surface sanitized capacity-limit remediation during device polling, and report best-effort `connection_usage` in `auth status --verify`.
+- Add read-only Dream commands (`dream-list`, `dream-feed`) and automatic latest-succeeded run resolution for `dream-digest` (`--latest` or omitted `--id`).
+- Support `--memory-type` (`--memory_type`) on `update` and add read-only `knowledge-search` (alias: `search-knowledge`) via `POST /v1/knowledge/search`.
+- Update troubleshooting guidance for `XMEMO_TRUSTED_ORIGIN` custom-origin enforcement and commercial capacity/quota refusals.
+
 ## 1.1.53
 
 - Normalize RFC 3339 regex matching in time-filters.mjs from RegExp.prototype.exec to String.prototype.match for static analyzer clarity without changing validation semantics.

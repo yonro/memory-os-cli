@@ -24,8 +24,8 @@ XMemo is a user-owned Memory OS for AI agents: persistent memory, project contex
 - **[`@xmemo/client`](https://www.npmjs.com/package/@xmemo/client)**: the official `xmemo` CLI for setup, diagnostics, behavior profiles, and memory commands.
 - **MCP distribution**: hosted Streamable HTTP configuration (`https://xmemo.dev/mcp`) and the local `xmemo-mcp` stdio server.
 - **XMemo Skill & native integrations**: `skills/xmemo` for agent platforms and the native plugin index (`src/plugins/index.json`).
-- **GitHub Copilot Agent Plugin**: the reviewable Agent Plugins 1.0 package at `plugins/xmemo`, with OAuth-native remote MCP and a self-contained memory Skill.
-- **Marketplace and registry metadata**: canonical descriptors for MCP Registry (`server.json`), LobeHub (`lhm.plugin.json`), Awesome Copilot (`plugins/xmemo`), and AI agents (`context7.json`).
+- **GitHub Copilot App plugin**: maintained independently in the [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot) repository so marketplace UI, Canvas, and submission-specific assets do not couple to `@xmemo/client` releases.
+- **Marketplace and registry metadata**: canonical descriptors for MCP Registry (`server.json`), LobeHub (`lhm.plugin.json`), and AI agents (`context7.json`). Copilot marketplace metadata lives in the standalone plugin repository.
 
 The hosted service implementation is private.
 
@@ -175,7 +175,7 @@ All client configurations, recipes, and capabilities are declared centrally in `
 | --- | --- | --- |
 | **Codex** | `xmemo setup codex` | Hosted MCP + behavior profile |
 | **Cursor** | `xmemo setup cursor` | Hosted MCP + Bearer Token + behavior profile |
-| **Copilot CLI** | `xmemo setup copilot` | Local authenticated proxy |
+| **Copilot CLI** | `xmemo setup copilot` | Local authenticated proxy (or `--auth oauth` hosted MCP) |
 | **Gemini CLI** | `xmemo setup gemini` | Hosted MCP + OAuth |
 | **Antigravity** | `xmemo setup antigravity` | Hosted MCP + OAuth |
 | **OpenClaw** | `xmemo setup openclaw` | Native memory plugin + Skill |
@@ -204,8 +204,10 @@ https://xmemo.dev/mcp
 
 OAuth-capable clients complete authentication in the browser. Other clients
 can use `XMEMO_KEY` through a managed environment without copying its value
-into repository files. The GitHub Copilot Agent Plugin in `plugins/xmemo`
-uses the browser OAuth path and requires no local Node.js or `npx` process.
+into repository files. The GitHub Copilot Agent Plugin is maintained in
+[yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot)
+and uses the browser OAuth path without coupling Copilot marketplace assets to
+the CLI package.
 
 OAuth-native configuration shape:
 
@@ -225,7 +227,9 @@ OAuth-native configuration shape:
 
 Client configuration keys differ; prefer `xmemo setup <client>` over copying
 this example directly. For the Copilot plugin, select **Customize > Installed
-> XMemo > Sign in** after installation and complete the browser authorization.
+> XMemo > Sign in** after installing the package from
+[yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot), then complete the
+browser authorization.
 
 ### Local stdio MCP
 
@@ -616,30 +620,36 @@ xmemo knowledge read <item-id> --json > knowledge-view.json
 xmemo knowledge update <item-id> --text "Updated" --from knowledge-view.json --publish --yes --json
 
 xmemo dream preview --wait --json
+xmemo dream list --json
 xmemo dream show <run-id> --json > dream-view.json
+xmemo dream digest <run-id> --json
+xmemo dream feed --json
 xmemo dream apply <run-id> --item <candidate-id> --from dream-view.json --yes --json
+xmemo dream cancel <run-id> --yes --json
 
 xmemo cloud-skill list --json
 xmemo cloud-skill add --file ./SKILL.md --json
 xmemo cloud-skill show <skill-id> --json > skill-view.json
+xmemo cloud-skill render <skill-id> --json
 xmemo cloud-skill update <skill-id> --from skill-view.json --file ./SKILL.md --json
 xmemo cloud-skill run <skill-id> --input ./args.json --from skill-view.json --yes --json
 ```
 
 All direct service commands support a single machine-readable JSON envelope.
-Knowledge update, Dream apply, and Cloud Skill run use the `readReceipt` from a
-saved read/show result so the CLI never silently substitutes a newer revision.
+Knowledge update, Dream apply, and Cloud Skill update/run use the `readReceipt`
+from a saved read/show result so the CLI never silently substitutes a newer
+revision.
 Set `XMEMO_KNOWLEDGE_BASE_ID` for a non-interactive default knowledge base.
 For a long knowledge item, continue the same fixed revision with
 `xmemo knowledge read <item-id> --from knowledge-view.json --offset <n>`.
 Run `xmemo doctor --services --json` for read-only Knowledge, Dream, and Cloud
 Skill diagnostics; it deliberately does not claim write or production readiness.
 
-Cloud Skill add/update already target the safe create-only and content-CAS
-contracts. They fail with `SERVER_CONTRACT_REQUIRED` on older services and do
-not fall back to legacy upsert routes. Binary Knowledge item updates similarly
-require a new version of the same server Document; use `--document` and
-`--document-version` after that version has been uploaded.
+Cloud Skill add/update use the MOS-01 create-only (`/v1/skills/create`) and
+content-CAS (`/v1/skills/{skill_id}/content`) contracts and never fall back to
+legacy upsert routes. Binary Knowledge item updates similarly require a new
+version of the same server Document; use `--document` and `--document-version`
+after that version has been uploaded.
 
 The normal login scopes remain unchanged. Request additional service scopes
 explicitly when needed, for example:
@@ -766,14 +776,18 @@ provider, and synchronizes the user-scoped XMemo credential with Hermes.
 <summary><strong>Copilot CLI</strong></summary>
 
 ```bash
+# Direct Streamable HTTP with native MCP OAuth (zero local proxy)
+xmemo setup copilot --auth oauth
+
+# Or default local authenticated proxy mode
 xmemo login
 xmemo setup copilot
 xmemo mcp proxy
 ```
 
-Copilot CLI receives a local proxy entry. The proxy reads the credential from
-user-scoped storage, adds identity metadata, and forwards requests to hosted
-MCP without writing secrets into Copilot configuration.
+Pass `--auth oauth` to write a direct Streamable HTTP MCP entry (Copilot CLI
+completes OAuth on first use with zero embedded secrets), or use the default
+local proxy mode to forward stored credentials and identity metadata.
 
 </details>
 
@@ -875,18 +889,16 @@ The CLI package and hosted MCP service intentionally have separate version
 streams:
 
 - CLI/npm version: `package.json`, `package-lock.json`, and the npm package
-  entry in `server.json`. The Copilot Agent Plugin at `plugins/xmemo` follows
-  this manifest version while its MCP transport remains the independently
-  hosted remote service.
+  entry in `server.json`.
 - Hosted MCP/Registry version: the top-level `server.json.version` and
   `lhm.plugin.json`. This version follows the deployed XMemo service.
+- GitHub Copilot App plugin versioning and marketplace assets are maintained
+  independently in [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot).
 
 `node scripts/check-release-version.mjs` verifies both contracts. A
 `cli-vX.Y.Z` tag must equal the CLI/npm version and publishes only npm. The
 MCP Registry is published separately with the `Publish MCP Registry metadata`
 workflow using `mcp-vX.Y.Z`, which must equal the hosted MCP/Registry version.
-`node scripts/check-agent-plugin.mjs` separately validates the Agent Plugins
-1.0 layout and marketplace metadata.
 The separate npm publish workflow is manual recovery only, so creating a
 GitHub Release cannot publish twice. CLI npm publishing uses OIDC trusted
 publishing (`environment: npm`, `id-token: write`); static `NPM_TOKEN` is no

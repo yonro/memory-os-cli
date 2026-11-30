@@ -1870,6 +1870,66 @@ test('setup copilot dry-run previews without writing config', async () => {
   await assert.rejects(fs.readFile(path.join(tempDir, '.copilot', 'mcp-config.json'), 'utf8'), /ENOENT/);
 });
 
+test('setup copilot --auth oauth writes direct Streamable HTTP config without secrets or local proxy', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'memory-os-setup-copilot-oauth-'));
+  const env = {
+    HOME: tempDir,
+    MEMORY_OS_CONFIG_HOME: tempDir,
+    XMEMO_KEY: 'secret-token-that-must-not-leak'
+  };
+
+  const configPreview = await invoke(['mcp', 'config', '--client', 'copilot', '--auth', 'oauth', '--base-url', 'https://api.example.test', '--json'], { env });
+  assert.equal(configPreview.code, 0);
+  const template = JSON.parse(configPreview.stdout);
+  assert.equal(template.authMode, 'oauth');
+  assert.equal(template.requiresLocalCommand, null);
+  assert.deepEqual(template.snippet, {
+    mcpServers: {
+      XMemo: {
+        type: 'http',
+        url: 'https://api.example.test/mcp'
+      }
+    }
+  });
+  assert.doesNotMatch(configPreview.stdout, /secret-token-that-must-not-leak/);
+
+  const setupRes = await invoke(['setup', 'copilot', '--auth', 'oauth', '--url', 'https://api.example.test', '--json'], {
+    env,
+    fetch: discoveryFetch()
+  });
+  assert.equal(setupRes.code, 0);
+  assert.doesNotMatch(setupRes.stdout, /secret-token-that-must-not-leak/);
+  const plan = JSON.parse(setupRes.stdout);
+  assert.equal(plan.selectedClient.id, 'copilot-cli');
+  assert.equal(plan.selectedClient.authMode, 'oauth');
+  assert.equal(plan.selectedClient.requiresLocalCommand, null);
+  assert.equal(plan.selectedClient.written, true);
+
+  const written = JSON.parse(await fs.readFile(path.join(tempDir, '.copilot', 'mcp-config.json'), 'utf8'));
+  assert.deepEqual(written, {
+    mcpServers: {
+      XMemo: {
+        type: 'http',
+        url: 'https://mcp.example.test/mcp'
+      }
+    }
+  });
+
+  const statusRes = await invoke(['status', 'copilot', '--url', 'https://api.example.test', '--json'], {
+    env,
+    fetch: async () => new Response('{}', { status: 200 })
+  });
+  assert.equal(statusRes.code, 0);
+  const statusReport = JSON.parse(statusRes.stdout);
+  assert.equal(statusReport.clients[0].id, 'copilot-cli');
+  assert.equal(statusReport.clients[0].resources.mcp.configured, true);
+
+  const addRes = await invoke(['mcp', 'add', 'copilot', '--auth', 'oauth', '--url', 'https://api.example.test', '--write', '--force'], { env });
+  assert.equal(addRes.code, 0);
+  assert.doesNotMatch(addRes.stdout, /secret-token-that-must-not-leak/);
+  assert.match(addRes.stdout, /Copilot CLI will complete MCP OAuth on first use/);
+});
+
 test('setup openclaw installs native plugin and skill without hosted MCP by default', async () => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'memory-os-setup-openclaw-'));
   const calls = [];

@@ -110,6 +110,37 @@ export class PrerequisiteRequiredError extends ServiceClientError {
   }
 }
 
+const CAPACITY_CONFLICT_CODES = new Set([
+  'inventory_capacity_exceeded',
+  'inventory_byodb_import_capacity_exceeded'
+]);
+
+const TRANSIENT_INVENTORY_CODES = new Set([
+  'inventory_census_incomplete',
+  'inventory_authority_incomplete',
+  'inventory_attempt_fenced',
+  'inventory_reconciliation_required',
+  'inventory_policy_projection_stale',
+  'inventory_destination_census_required',
+  'inventory_byodb_receipt_root_missing'
+]);
+
+const SCHEMA_PREREQUISITE_CODES = new Set([
+  'inventory_byodb_receipt_schema_missing'
+]);
+
+const COMMERCIAL_ENTITLEMENT_403_CODES = new Set([
+  'byodb_plan_required_for_write',
+  'byodb_managed_service_stopped',
+  'usage_feature_denied',
+  'usage_subject_denied',
+  'inventory_subject_denied'
+]);
+
+const QUOTA_429_CODES = new Set([
+  'usage_capacity_exceeded'
+]);
+
 export function formatErrorDetail(detail) {
   if (detail === undefined || detail === null) return '';
   if (typeof detail === 'string') return detail;
@@ -132,7 +163,16 @@ export function formatErrorDetail(detail) {
     return formatted.filter(Boolean).join('; ');
   }
   if (typeof detail === 'object') {
-    return detail.message ?? detail.msg ?? detail.error ?? JSON.stringify(detail);
+    if (detail.message ?? detail.msg ?? detail.error) {
+      return detail.message ?? detail.msg ?? detail.error;
+    }
+    if (typeof detail.code === 'string' && typeof detail.reason === 'string') {
+      return `${detail.code} (${detail.reason})`;
+    }
+    if (typeof detail.code === 'string') {
+      return detail.code;
+    }
+    return JSON.stringify(detail);
   }
   return String(detail);
 }
@@ -140,11 +180,18 @@ export function formatErrorDetail(detail) {
 export function classifyHttpFailure(status, payload) {
   const serviceError = payload?.error;
   const detail = payload?.detail;
-  const serviceCode = typeof serviceError === 'object' && !Array.isArray(serviceError)
+  const detailObj = typeof detail === 'object' && detail !== null && !Array.isArray(detail) ? detail : null;
+  const serviceCode = typeof serviceError === 'object' && serviceError !== null && !Array.isArray(serviceError)
     ? serviceError.code ?? serviceError.error_code ?? null
-    : typeof detail === 'object' && !Array.isArray(detail)
-      ? detail.code ?? detail.error_code ?? null
+    : detailObj
+      ? detailObj.code ?? detailObj.error_code ?? null
       : typeof payload?.code === 'string' ? payload.code : null;
+  const denialReason = typeof detailObj?.reason === 'string'
+    ? detailObj.reason
+    : typeof payload?.reason === 'string' ? payload.reason : null;
+  const detailRetryable = typeof detailObj?.retryable === 'boolean'
+    ? detailObj.retryable
+    : typeof payload?.retryable === 'boolean' ? payload.retryable : undefined;
   const rawMessage = typeof serviceError === 'string'
     ? serviceError
     : serviceError?.message
@@ -161,22 +208,68 @@ export function classifyHttpFailure(status, payload) {
             : status === 429 ? 'RATE_LIMITED'
               : status >= 500 ? 'SERVICE_UNAVAILABLE'
                 : 'SERVICE_ERROR';
+
+  let retryable = status === 408 || status === 425 || status === 429 || status >= 500;
+  let nextAction = 'Correct the request and retry.';
+
+  if (status === 401) {
+    retryable = false;
+    nextAction = 'Log in or re-authenticate and retry.';
+  } else if (status === 403) {
+    retryable = false;
+    if (/knowledge.*scope|scope.*knowledge|knowledge_scope_required/.test(scopeText)) {
+      nextAction = `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`;
+    } else if (/restore.*scope|scope.*restore|memory:restore|restore_scope_required/.test(scopeText)) {
+      nextAction = `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`;
+    } else if (/document|memory.*scope|scope.*memory/.test(scopeText)) {
+      nextAction = 'xmemo account login --scopes knowledge:write,memory:write';
+    } else if (serviceCode === 'byodb_plan_required_for_write' || serviceCode === 'byodb_managed_service_stopped') {
+      nextAction = 'Check your BYODB plan status and workspace entitlement in the XMemo Console (/me), or upgrade your plan to re-enable writes.';
+    } else if (COMMERCIAL_ENTITLEMENT_403_CODES.has(serviceCode)) {
+      nextAction = 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).';
+    } else {
+      nextAction = 'Check authorized scopes, account roles, and team workspace.';
+    }
+  } else if (status === 404) {
+    retryable = false;
+    nextAction = 'Check resource ID and service contract.';
+  } else if (status === 409) {
+    if (SCHEMA_PREREQUISITE_CODES.has(serviceCode)) {
+      retryable = false;
+      nextAction = 'Apply pending BYODB schema migrations before retrying this operation.';
+    } else if (CAPACITY_CONFLICT_CODES.has(serviceCode) || denialReason === 'quota_exhausted') {
+      retryable = false;
+      nextAction = 'Free capacity or disconnect unused agent connections in the XMemo Console (/me), or upgrade your plan before retrying.';
+    } else if (TRANSIENT_INVENTORY_CODES.has(serviceCode) || detailRetryable === true) {
+      retryable = true;
+      nextAction = 'Inventory state is reconciling; retry shortly.';
+    } else {
+      retryable = false;
+      nextAction = 'Reload the latest resource before resubmitting.';
+    }
+  } else if (status === 429) {
+    if (QUOTA_429_CODES.has(serviceCode) || denialReason === 'quota_exhausted' || detailRetryable === false) {
+      retryable = false;
+      nextAction = 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).';
+    } else {
+      retryable = true;
+      nextAction = 'Retry later; write requests will not automatically replay.';
+    }
+  } else if (status >= 500) {
+    retryable = detailRetryable ?? true;
+    nextAction = 'Retry later; write requests will not automatically replay.';
+  } else if (detailRetryable !== undefined) {
+    retryable = detailRetryable;
+  }
+
   return {
     code,
     message: String(message),
     httpStatus: status,
     serviceCode,
-    retryable: status === 408 || status === 425 || status === 429 || status >= 500,
+    retryable,
     outcome: 'known-failure',
-    nextAction: status === 401 ? 'Log in or re-authenticate and retry.'
-      : status === 403 && /knowledge.*scope|scope.*knowledge|knowledge_scope_required/.test(scopeText) ? `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`
-      : status === 403 && /restore.*scope|scope.*restore|memory:restore|restore_scope_required/.test(scopeText) ? `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`
-        : status === 403 && /document|memory.*scope|scope.*memory/.test(scopeText) ? 'xmemo account login --scopes knowledge:write,memory:write'
-          : status === 403 ? 'Check authorized scopes, account roles, and team workspace.'
-          : status === 404 ? 'Check resource ID and service contract.'
-            : status === 409 ? 'Reload the latest resource before resubmitting.'
-              : status === 429 || status >= 500 ? 'Retry later; write requests will not automatically replay.'
-                : 'Correct the request and retry.'
+    nextAction
   };
 }
 

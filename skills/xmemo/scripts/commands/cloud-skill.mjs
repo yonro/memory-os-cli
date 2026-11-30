@@ -28,6 +28,32 @@ export function buildSkillsPath(teamId) {
   return `${REST_ROUTES.skills}?team_id=${encodeURIComponent(teamId)}`;
 }
 
+export function buildSkillDetailPath(skillId, teamId) {
+  const base = REST_ROUTES.skillDetail(skillId);
+  if (!teamId) return base;
+  return `${base}?team_id=${encodeURIComponent(teamId)}`;
+}
+
+export function buildSkillComponentsPath(skillId, teamId) {
+  const base = REST_ROUTES.skillComponents(skillId);
+  if (!teamId) return base;
+  return `${base}?team_id=${encodeURIComponent(teamId)}`;
+}
+
+export function buildSkillRenderPath(skillId, { teamId, revision, format } = {}) {
+  const base = REST_ROUTES.skillRender(skillId);
+  const params = new URLSearchParams();
+  if (teamId) params.set('team_id', String(teamId));
+  if (revision !== undefined && revision !== null && String(revision).trim()) {
+    params.set('revision', String(revision).trim());
+  }
+  if (format !== undefined && format !== null && String(format).trim()) {
+    params.set('format', String(format).trim());
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
 export async function resolveSkillId(flags, options, token) {
   if (flags.id !== undefined && String(flags.id).trim()) {
     return String(flags.id).trim();
@@ -121,11 +147,12 @@ export async function handleCloudSkill(ctx) {
 
   if (command === 'cloud-skill-show') {
     try {
+      const teamId = resolveTeamId(flags);
       const skillId = await resolveSkillId(flags, options, token);
       const [res, compRes] = await Promise.all([
         makeHttpRequest(
           options.baseUrl,
-          REST_ROUTES.skillDetail(skillId),
+          buildSkillDetailPath(skillId, teamId),
           'GET',
           null,
           { 'Authorization': `Bearer ${token}` },
@@ -133,7 +160,7 @@ export async function handleCloudSkill(ctx) {
         ),
         makeHttpRequest(
           options.baseUrl,
-          REST_ROUTES.skillComponents(skillId),
+          buildSkillComponentsPath(skillId, teamId),
           'GET',
           null,
           { 'Authorization': `Bearer ${token}` },
@@ -211,10 +238,16 @@ export async function handleCloudSkill(ctx) {
 
   if (command === 'cloud-skill-render') {
     try {
+      const teamId = resolveTeamId(flags);
       const skillId = await resolveSkillId(flags, options, token);
+      const renderPath = buildSkillRenderPath(skillId, {
+        teamId,
+        revision: flags.revision,
+        format: flags.format,
+      });
       const res = await makeHttpRequest(
         options.baseUrl,
-        REST_ROUTES.skillRender(skillId),
+        renderPath,
         'GET',
         null,
         { 'Authorization': `Bearer ${token}` },

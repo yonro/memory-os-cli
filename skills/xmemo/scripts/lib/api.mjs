@@ -7,11 +7,9 @@ import {
   DEFAULT_TEMPORARY_LIMITS,
   EXIT_CODE,
   REST_ROUTES,
-  exitCodeForHttpStatus,
   exitCodeForErrorCode,
-  exitCodeForError,
 } from './core.mjs';
-import { configureEgressRequest, sanitizeSensitiveValue } from './openclaw-egress.mjs';
+import { configureEgressRequest } from './openclaw-egress.mjs';
 import { printAuthErrorHint } from './auth-hint.mjs';
 import {
   sanitizeTerminalText,
@@ -20,6 +18,14 @@ import {
   formatDuration,
   extractRecord,
 } from './error-text.mjs';
+import {
+  redactSensitiveResponse,
+  safeJson,
+  extractRefusalCode,
+  apiErrorMessage,
+  resolveRestFailure,
+  formatDevicePollFailure,
+} from './refusal.mjs';
 
 export {
   sanitizeTerminalText,
@@ -27,29 +33,15 @@ export {
   formatMemoryContent,
   formatDuration,
   extractRecord,
+  redactSensitiveResponse,
+  safeJson,
+  extractRefusalCode,
+  apiErrorMessage,
+  resolveRestFailure,
+  formatDevicePollFailure,
 };
 
 export const warnedCredentialOrigins = new Set();
-
-export function redactSensitiveResponse(value) {
-  if (value === null || typeof value !== 'object') {
-    return sanitizeSensitiveValue(value);
-  }
-  if (Array.isArray(value)) return value.map(redactSensitiveResponse);
-  const sensitiveKeys = new Set([
-    'access_token', 'refresh_token', 'id_token', 'temporary_token', 'formal_token',
-    'confirmation_token', 'pending_confirmation_token', 'device_code', 'token',
-    'authorization', 'api_key', 'apikey', 'cookie', 'set-cookie',
-  ]);
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-    key,
-    sensitiveKeys.has(key.toLowerCase()) ? '[REDACTED]' : redactSensitiveResponse(item),
-  ]));
-}
-
-export function safeJson(value) {
-  return JSON.stringify(redactSensitiveResponse(value));
-}
 
 export function parseJsonResponse(res, context) {
   const body = typeof res.body === 'string' ? res.body.trim() : '';
@@ -82,13 +74,6 @@ export function extractId(result) {
   if (result?.id) return result.id;
   if (result?.memory_id) return result.memory_id;
   return JSON.stringify(result) ?? String(result ?? '');
-}
-
-export function apiErrorMessage(data, fallback = 'Operation failed') {
-  const candidate = data?.error?.message || data?.error_description || data?.detail || data?.error;
-  if (typeof candidate === 'string' && candidate.trim()) return sanitizeTerminalText(candidate.trim());
-  if (candidate !== undefined && candidate !== null && String(candidate).trim()) return safeJson(candidate);
-  return fallback;
 }
 
 export function extractRequestId(data) {
@@ -168,40 +153,33 @@ export function outputContentTooLarge(message, options) {
   process.exit(EXIT_CODE.USER_ERROR);
 }
 
-export function outputJsonFailure(data, statusCode) {
+export function outputJsonFailure(data, statusCode, headers = null) {
   const reqId = extractRequestId(data);
+  const resolved = resolveRestFailure(data, statusCode, headers, `HTTP ${statusCode}`);
   let payload;
   if (data && typeof data === 'object' && data.ok === false && data.error && typeof data.error === 'object') {
     const errorObj = { ...data.error };
+    if (!errorObj.code) errorObj.code = resolved.code;
     if (!errorObj.message || !String(errorObj.message).trim()) {
-      errorObj.message = `HTTP ${statusCode}`;
+      errorObj.message = resolved.message;
     }
     if (reqId && !errorObj.request_id) errorObj.request_id = reqId;
     payload = { ...data, ok: false, error: errorObj };
   } else {
-    const code = data?.error?.code || (Number(statusCode) === 400 ? 'invalid_request' : `HTTP ${statusCode}`);
-    const message = apiErrorMessage(data, `HTTP ${statusCode}`);
-    const errorObj = { code, message };
+    const errorObj = { code: resolved.code, message: resolved.message };
     if (reqId) errorObj.request_id = reqId;
     payload = { ok: false, error: errorObj };
   }
   console.log(safeJson(payload));
-  process.exit(exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(statusCode));
+  process.exit(resolved.exitCode);
 }
 
 export function handleRestError(res, { notFoundMessage, context = 'REST request', options }) {
   if (res.statusCode === 401 || res.statusCode === 403) {
     let errData = null;
     try { errData = parseJsonResponse(res, context); } catch {}
-    const code = errData?.error?.code || (res.statusCode === 401 ? 'unauthorized' : 'forbidden');
-    const defaultMsg = res.statusCode === 401
-      ? 'Authentication required or token invalid.'
-      : 'Access denied. Re-authorization is required to explicitly grant the required scope.';
-    let msg = apiErrorMessage(errData, defaultMsg);
-    if (res.statusCode === 403 && !/re-?authorization/i.test(msg)) {
-      msg = `${msg.replace(/\.*$/, '')}. Re-authorization is required to explicitly grant the required scope.`;
-    }
-    outputRestError(code, msg, options, errData, EXIT_CODE.AUTH_ERROR);
+    const resolved = resolveRestFailure(errData, res.statusCode, res.headers);
+    outputRestError(resolved.code, resolved.message, options, errData, resolved.exitCode);
   }
 
   if (res.statusCode === 404) {
@@ -214,10 +192,8 @@ export function handleRestError(res, { notFoundMessage, context = 'REST request'
 
   const data = parseJsonResponse(res, context);
   if (res.statusCode < 200 || res.statusCode >= 300 || data.ok === false) {
-    const code = data?.error?.code || (res.statusCode === 400 ? 'invalid_request' : `HTTP ${res.statusCode}`);
-    const msg = apiErrorMessage(data);
-    const exitCode = exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode);
-    outputRestError(code, msg, options, data, exitCode);
+    const resolved = resolveRestFailure(data, res.statusCode, res.headers);
+    outputRestError(resolved.code, resolved.message, options, data, resolved.exitCode);
   }
   return data;
 }
