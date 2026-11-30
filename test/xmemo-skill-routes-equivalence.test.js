@@ -40,7 +40,7 @@ function createMockServer() {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       const url = req.url;
       if (url.includes('/.well-known/agent-discovery.json')) {
-        res.end(JSON.stringify({ ok: true, standalone_skill: { package: { version: '1.1.53' } } }));
+        res.end(JSON.stringify({ ok: true, standalone_skill: { package: { version: '1.1.54' } } }));
       } else if (url.includes('/.well-known/xmemo-agent.json')) {
         res.end(JSON.stringify({ ok: true, temporary_token: { limits: { max_items: 100, ttl_seconds: 1209600, max_lifetime_seconds: 2592000 } } }));
       } else if (url.includes('/v1/auth/device/start')) {
