@@ -395,7 +395,7 @@ test('account status --verify surfaces connectionUsage from /v1/me/agents and to
       return new Response(JSON.stringify({
         jsonrpc: '2.0',
         id: 'xmemo-cli-auth-check',
-        result: { protocolVersion: '2025-03-26', serverInfo: { name: 'xmemo', version: '0.4.496' } }
+        result: { protocolVersion: '2025-03-26', serverInfo: { name: 'xmemo', version: '0.4.497' } }
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (pathname === '/v1/me/agents') {
