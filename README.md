@@ -24,8 +24,8 @@ XMemo is a user-owned Memory OS for AI agents: persistent memory, project contex
 - **[`@xmemo/client`](https://www.npmjs.com/package/@xmemo/client)**: the official `xmemo` CLI for setup, diagnostics, behavior profiles, and memory commands.
 - **MCP distribution**: hosted Streamable HTTP configuration (`https://xmemo.dev/mcp`) and the local `xmemo-mcp` stdio server.
 - **XMemo Skill & native integrations**: `skills/xmemo` for agent platforms and the native plugin index (`src/plugins/index.json`).
-- **GitHub Copilot Agent Plugin**: the reviewable Agent Plugins 1.0 package at `plugins/xmemo`, with OAuth-native remote MCP and a self-contained memory Skill.
-- **Marketplace and registry metadata**: canonical descriptors for MCP Registry (`server.json`), LobeHub (`lhm.plugin.json`), Awesome Copilot (`plugins/xmemo`), and AI agents (`context7.json`).
+- **GitHub Copilot App plugin**: maintained independently in the [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot) repository so marketplace UI, Canvas, and submission-specific assets do not couple to `@xmemo/client` releases.
+- **Marketplace and registry metadata**: canonical descriptors for MCP Registry (`server.json`), LobeHub (`lhm.plugin.json`), and AI agents (`context7.json`). Copilot marketplace metadata lives in the standalone plugin repository.
 
 The hosted service implementation is private.
 
@@ -204,8 +204,10 @@ https://xmemo.dev/mcp
 
 OAuth-capable clients complete authentication in the browser. Other clients
 can use `XMEMO_KEY` through a managed environment without copying its value
-into repository files. The GitHub Copilot Agent Plugin in `plugins/xmemo`
-uses the browser OAuth path and requires no local Node.js or `npx` process.
+into repository files. The GitHub Copilot Agent Plugin is maintained in
+[yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot)
+and uses the browser OAuth path without coupling Copilot marketplace assets to
+the CLI package.
 
 OAuth-native configuration shape:
 
@@ -225,7 +227,9 @@ OAuth-native configuration shape:
 
 Client configuration keys differ; prefer `xmemo setup <client>` over copying
 this example directly. For the Copilot plugin, select **Customize > Installed
-> XMemo > Sign in** after installation and complete the browser authorization.
+> XMemo > Sign in** after installing the package from
+[yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot), then complete the
+browser authorization.
 
 ### Local stdio MCP
 
@@ -885,18 +889,16 @@ The CLI package and hosted MCP service intentionally have separate version
 streams:
 
 - CLI/npm version: `package.json`, `package-lock.json`, and the npm package
-  entry in `server.json`. The Copilot Agent Plugin at `plugins/xmemo` follows
-  this manifest version while its MCP transport remains the independently
-  hosted remote service.
+  entry in `server.json`.
 - Hosted MCP/Registry version: the top-level `server.json.version` and
   `lhm.plugin.json`. This version follows the deployed XMemo service.
+- GitHub Copilot App plugin versioning and marketplace assets are maintained
+  independently in [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot).
 
 `node scripts/check-release-version.mjs` verifies both contracts. A
 `cli-vX.Y.Z` tag must equal the CLI/npm version and publishes only npm. The
 MCP Registry is published separately with the `Publish MCP Registry metadata`
 workflow using `mcp-vX.Y.Z`, which must equal the hosted MCP/Registry version.
-`node scripts/check-agent-plugin.mjs` separately validates the Agent Plugins
-1.0 layout and marketplace metadata.
 The separate npm publish workflow is manual recovery only, so creating a
 GitHub Release cannot publish twice. CLI npm publishing uses OIDC trusted
 publishing (`environment: npm`, `id-token: write`); static `NPM_TOKEN` is no

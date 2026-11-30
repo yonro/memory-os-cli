@@ -24,8 +24,8 @@ XMemo 是专为 AI 智能体打造的用户私有记忆操作系统（User-owned
 - **[`@xmemo/client`](https://www.npmjs.com/package/@xmemo/client)**：官方 `xmemo` CLI 工具，提供初始化配置、环境诊断、智能体行为规范与记忆交互命令。
 - **MCP 分发**：托管版 Streamable HTTP 配置（`https://xmemo.dev/mcp`）与本地 `xmemo-mcp` stdio 服务端。
 - **XMemo Skill 与原生集成**：面向智能体平台的 `skills/xmemo` 技能包与原生插件索引（`src/plugins/index.json`）。
-- **GitHub Copilot Agent Plugin**：位于 `plugins/xmemo` 的 Agent Plugins 1.0 包，使用 OAuth 原生远程 MCP 并内置自包含记忆 Skill。
-- **市场与注册表元数据**：MCP Registry（`server.json`）、LobeHub（`lhm.plugin.json`）、Awesome Copilot（`plugins/xmemo`）与上下文规则（`context7.json`）的规范化描述符。
+- **GitHub Copilot App 插件**：独立维护于 [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot)，其市场 UI、Canvas 与上架资源不再与 `@xmemo/client` 发布周期耦合。
+- **市场与注册表元数据**：本仓库维护 MCP Registry（`server.json`）、LobeHub（`lhm.plugin.json`）与上下文规则（`context7.json`）；Copilot 市场元数据由独立插件仓库维护。
 
 XMemo 云端托管服务的具体实现属于私有代码库，不在此公开分发。
 
@@ -194,7 +194,7 @@ Claude 用户如需专用插件，请参阅 [yonro/xmemo-claude-plugin](https://
 https://xmemo.dev/mcp
 ```
 
-具备 OAuth 能力的客户端可在浏览器中直接完成认证。其他客户端可通过托管环境变量 `XMEMO_KEY` 认证，无需将密钥复制到代码仓库文件中。`plugins/xmemo` 中的 GitHub Copilot Agent Plugin 直接使用浏览器 OAuth，无需本地 Node.js 或 `npx` 进程。
+具备 OAuth 能力的客户端可在浏览器中直接完成认证。其他客户端可通过托管环境变量 `XMEMO_KEY` 认证，无需将密钥复制到代码仓库文件中。GitHub Copilot Agent Plugin 独立维护于 [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot)，使用浏览器 OAuth，无需本地 Node.js 或 `npx` 进程。
 
 OAuth 原生配置结构示例：
 
@@ -212,7 +212,7 @@ OAuth 原生配置结构示例：
 }
 ```
 
-各客户端配置文件的层级与键名有所不同；优先建议使用 `xmemo setup <client>` 命令进行自动注入。安装 Copilot 插件后，从 **Customize > Installed > XMemo > Sign in** 进入并完成浏览器授权。
+各客户端配置文件的层级与键名有所不同；优先建议使用 `xmemo setup <client>` 命令进行自动注入。从 [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot) 安装 Copilot 插件后，进入 **Customize > Installed > XMemo > Sign in** 完成浏览器授权。
 
 ### 本地 stdio MCP
 
@@ -837,10 +837,11 @@ develop → CLI 版本同步 → 测试门禁 → cli-v 标签 → GitHub Action
 
 CLI 工具包与托管 MCP 服务保持独立的版本管理轨道：
 
-- CLI/npm 版本：由 `package.json`、`package-lock.json` 与 `server.json` 中的 npm 条目定义。`plugins/xmemo` 的 Copilot Agent Plugin 遵循此清单版本，但 MCP 传输仍使用独立部署的远程服务。
+- CLI/npm 版本：由 `package.json`、`package-lock.json` 与 `server.json` 中的 npm 条目定义。
 - 托管 MCP/Registry 版本：由顶级 `server.json.version` 与 `lhm.plugin.json` 维护，随已部署的 XMemo 云服务演进。
+- GitHub Copilot App 插件版本与市场资源独立维护于 [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot)。
 
-`node scripts/check-release-version.mjs` 负责同时校验两套版本契约。打上 `cli-vX.Y.Z` 标签仅发布 npm 包；MCP Registry 则由独立的 `Publish MCP Registry metadata` 工作流通过 `mcp-vX.Y.Z` 触发发布。`node scripts/check-agent-plugin.mjs` 单独校验 Agent Plugins 1.0 目录布局与市场元数据。CLI npm 发布使用 OIDC 可信发布（`environment: npm`，`id-token: write`），不再使用静态 `NPM_TOKEN`。手动恢复工作流（`.github/workflows/publish.yml`）需在 npmjs.com 配置独立的可信发布条目。
+`node scripts/check-release-version.mjs` 负责同时校验两套版本契约。打上 `cli-vX.Y.Z` 标签仅发布 npm 包；MCP Registry 则由独立的 `Publish MCP Registry metadata` 工作流通过 `mcp-vX.Y.Z` 触发发布。CLI npm 发布使用 OIDC 可信发布（`environment: npm`，`id-token: write`），不再使用静态 `NPM_TOKEN`。手动恢复工作流（`.github/workflows/publish.yml`）需在 npmjs.com 配置独立的可信发布条目。
 
 ## 文档与技术支持
 
