@@ -2,12 +2,22 @@
 
 All notable changes to the XMemo CLI client will be documented in this file.
 
-## [Unreleased]
+## [0.4.194] - 2026-11-30
+
+### Added
+- **Main-Service `v0.4.496` CLI & MCP Synchronization**:
+  - Unlocked Cloud Skill MOS-01 create-only (`POST /v1/skills/create`) and content-CAS (`PUT /v1/skills/{skill_id}/content`) write contracts, added `xmemo cloud-skill render <skill-id>`, and marked `cloudSkillWriteContract` available in `xmemo doctor --services`.
+  - Added Dream subcommands (`dream list`, `dream digest`, `dream feed`, and `dream cancel`).
+  - Added `--auth oauth` direct Streamable HTTP configuration mode for `xmemo setup copilot`, `xmemo mcp config --client copilot`, and `xmemo mcp add copilot`.
+  - Added `connectionUsage` reporting (`GET /v1/me/agents`) on `xmemo auth status --verify` and `xmemo account status --verify`, device login client/surface metadata, and structured commercial `403`/`409`/`429` refusal diagnostics.
+  - Enforced environment and stored credential origin guards (`XMEMO_TRUSTED_ORIGIN`, surrogate/OpenClaw token blocks, and `--allow-legacy-credential`) across REST commands, `xmemo mcp proxy`, and `xmemo mcp serve`.
+  - Expanded `xmemo-mcp` unauthenticated static discovery to 31 tools (`0.4.496`) and allowed reusing credentials stored by `xmemo login`.
 
 ### Changed
-
-- Moved the GitHub Copilot App plugin and Awesome Copilot submission assets to the standalone [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot) repository, decoupling them from `@xmemo/client` release checks and npm packaging.
-- Updated the pinned XMemo Skill from `1.1.48` to `1.1.53` with the verified npm tarball SRI, and allowed the optional stdio MCP server to reuse credentials created by `xmemo login`.
+- **Copilot App Plugin Decoupling**:
+  - Moved the GitHub Copilot App plugin and Awesome Copilot submission assets to the standalone [yonro/xmemo-copilot](https://github.com/yonro/xmemo-copilot) repository, decoupling them from `@xmemo/client` release checks and npm packaging.
+- **Skill Version Pin Synchronization**:
+  - Updated pinned XMemo Skill version (`PINNED_SKILL_VERSION` and `PINNED_OPENCLAW_SKILL_VERSION`) in `src/core/pins.js` from `1.1.48` to `1.1.54` with dual-verified SHA-512 SRI integrity (`sha512-wFvTuJ7CmASpusW5xvpnuGyJYk1mt5ENfypIIaElNn0degOplu0UiUCcy5ru0coksdGoPxuO/QIQxDmVBh5jaw==`).
 
 ## [0.4.193] - 2026-10-28
 
