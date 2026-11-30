@@ -13,7 +13,7 @@ import {
   supportedSetupClientIds as registrySupportedSetupClientIds,
   usesClientOAuth
 } from '../clients/registry.js';
-import { mcpLocalProxyTemplate } from '../mcp/core/templates.js';
+import { mcpCopilotOAuthTemplate, mcpLocalProxyTemplate } from '../mcp/core/templates.js';
 import { defaultCopilotConfigPath } from '../mcp/identity/paths.js';
 import { profileClientConfig } from '../config/profile.js';
 
@@ -62,7 +62,28 @@ export function clientSetupPlan(clientId, client, mcpUrl, env, identity, options
   };
 }
 
-export function copilotSetupPlan(mcpUrl, proxyPort, env) {
+export function copilotSetupPlan(mcpUrl, proxyPort, env, options = {}) {
+  if (options.auth === 'oauth') {
+    const template = mcpCopilotOAuthTemplate('copilot-cli', mcpUrl);
+    return {
+      id: 'copilot-cli',
+      label: 'Copilot CLI',
+      configKind: 'json',
+      configPath: defaultCopilotConfigPath(env),
+      serverName: template.serverName,
+      mcpUrl,
+      authentication: 'oauth',
+      authMode: 'oauth',
+      tokenEnvVar: null,
+      requiresCredential: [],
+      requiresLocalCommand: null,
+      template: template.snippet,
+      agentId: template.agentIdentity.agentId,
+      writesTokenValue: false,
+      writeSupported: true,
+      written: false
+    };
+  }
   const proxyUrl = `http://${DEFAULT_PROXY_HOST}:${proxyPort}/mcp`;
   const template = mcpLocalProxyTemplate('copilot-cli', proxyUrl);
   return {
@@ -73,6 +94,8 @@ export function copilotSetupPlan(mcpUrl, proxyPort, env) {
     serverName: template.serverName,
     mcpUrl,
     proxyUrl,
+    authentication: 'local-proxy',
+    authMode: 'local-proxy',
     tokenEnvVar: TOKEN_ENV_VAR,
     requiresCredential: template.requiresCredential,
     requiresLocalCommand: template.requiresLocalCommand,
@@ -211,6 +234,21 @@ export function writeSetupSummary(plan, io) {
     }
     if (plan.selectedClient.pluginId) {
       writeLine(io.stdout, `  Plugin available: ${COMMAND_NAME} plugin install ${plan.selectedClient.pluginId}`);
+    }
+    if (plan.selectedClient.id === 'copilot-cli' && plan.selectedClient.authentication === 'oauth') {
+      writeLine(io.stdout, '  Authentication: oauth');
+      writeLine(io.stdout, `  MCP URL: ${plan.selectedClient.mcpUrl}`);
+      if (plan.selectedClient.written) {
+        writeLine(io.stdout, '');
+        writeLine(io.stdout, '💡 Next steps for Copilot CLI (OAuth):');
+        writeLine(io.stdout, '  1. Open or restart GitHub Copilot CLI to load ~/.copilot/mcp-config.json.');
+        writeLine(io.stdout, '  2. Complete the browser OAuth prompt when Copilot connects to XMemo MCP (no local proxy or XMEMO_KEY required).');
+      } else {
+        writeLine(io.stdout, '  MCP template:');
+        writeLine(io.stdout, JSON.stringify(plan.selectedClient.template, null, 2));
+        writeLine(io.stdout, `  Next: ${COMMAND_NAME} setup copilot --auth oauth --url ${plan.baseUrl}`);
+      }
+      return;
     }
     if (plan.selectedClient.configKind === 'local-proxy') {
       writeLine(io.stdout, `  Local proxy: ${plan.selectedClient.requiresLocalCommand}`);

@@ -169,7 +169,7 @@ XMemo CLI 采用一致性与健壮性导向的四层核心架构设计：
 | --- | --- | --- |
 | **Codex** | `xmemo setup codex` | 托管 MCP + 行为规范 Profile |
 | **Cursor** | `xmemo setup cursor` | 托管 MCP + Bearer Token + 行为规范 Profile |
-| **Copilot CLI** | `xmemo setup copilot` | 本地认证代理 (Local authenticated proxy) |
+| **Copilot CLI** | `xmemo setup copilot` | 本地认证代理（或 `--auth oauth` 直连托管 MCP） |
 | **Gemini CLI** | `xmemo setup gemini` | 托管 MCP + OAuth |
 | **Antigravity** | `xmemo setup antigravity` | 托管 MCP + OAuth |
 | **OpenClaw** | `xmemo setup openclaw` | 原生记忆插件 + 配套 Skill |
@@ -595,12 +595,17 @@ xmemo knowledge read <item-id> --json > knowledge-view.json
 xmemo knowledge update <item-id> --text "Updated" --from knowledge-view.json --publish --yes --json
 
 xmemo dream preview --wait --json
+xmemo dream list --json
 xmemo dream show <run-id> --json > dream-view.json
+xmemo dream digest <run-id> --json
+xmemo dream feed --json
 xmemo dream apply <run-id> --item <candidate-id> --from dream-view.json --yes --json
+xmemo dream cancel <run-id> --yes --json
 
 xmemo cloud-skill list --json
 xmemo cloud-skill add --file ./SKILL.md --json
 xmemo cloud-skill show <skill-id> --json > skill-view.json
+xmemo cloud-skill render <skill-id> --json
 xmemo cloud-skill update <skill-id> --from skill-view.json --file ./SKILL.md --json
 xmemo cloud-skill run <skill-id> --input ./args.json --from skill-view.json --yes --json
 ```
@@ -724,12 +729,16 @@ xmemo setup hermes
 <summary><strong>Copilot CLI</strong></summary>
 
 ```bash
+# 使用原生 MCP OAuth 直连托管服务（无需本地代理）
+xmemo setup copilot --auth oauth
+
+# 或默认本地安全代理模式
 xmemo login
 xmemo setup copilot
 xmemo mcp proxy
 ```
 
-Copilot CLI 会被配置为连接本地安全代理。代理从受保护存储中读取凭据、附加身份元数据，并将请求转发至托管 MCP，无需在 Copilot 配置中硬编码密钥。
+使用 `--auth oauth` 可直接写入托管 Streamable HTTP MCP 配置（首次调用时由 Copilot CLI 完成 OAuth 授权，零密钥落盘）；默认模式则配置本地安全代理转发受保护凭据与身份元数据。
 
 </details>
 

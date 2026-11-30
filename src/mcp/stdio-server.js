@@ -9,6 +9,8 @@
  * Real tool calls without a valid token return an auth-required error.
  */
 
+import { assertServiceOrigin } from '../api/client.js';
+import { assertCredentialOrigin } from '../api/service-context.js';
 import { CLI_VERSION, DEFAULT_SERVICE_URL, TOKEN_ENV_VAR } from '../core/constants.js';
 import { readStoredCredential } from '../network/auth.js';
 
@@ -20,23 +22,34 @@ const STATIC_TOOL_DESCRIPTIONS = {
   get_mcp_identity: 'Check XMemo connection status and the connected account/agent.',
   remember: 'Save a memory so it can be recalled in future conversations.',
   recall: 'Recall the most relevant saved memories before answering.',
+  search_memory: 'Search authorized memories with lexical, semantic, path, and temporal filters. Requires memory:read and does not modify memories.',
+  read_memory: 'Read the full or paged content of an exact XMemo memory, section anchor, chunk ordinal, or historical version. Requires memory:read.',
   recall_context: 'Read a multi-memory context pack. Requires memory:read and does not change content. Use when many memories need explicit budgets; use recall for lightweight answer or get_project_context for project snapshot. max_items/max_tokens bound rendered output.',
   memory_stats: 'Show aggregate statistics for XMemo memories.',
+  memory_overview: 'Read an aggregated overview of authorized memories, breakdowns, and recent activity. Requires memory:read.',
+  memory_activity: 'Read recent memory activity events within an optional time window. Requires memory:read.',
   update_memory: 'Update the content or metadata of an existing memory.',
   explain_memory: 'Explain why a memory exists or matched a query.',
   restore_memory: 'Restore a previously deleted memory.',
   add_expense: "Create one XMemo Ledger transaction and backing memory. Requires memory:write; it records a new transaction or reuses a semantic duplicate, and never deletes Ledger records. Use it for a purchase, income, refund, or transfer; use list_ledger_transactions or get_monthly_ledger_summary for reads. amount must be positive; transaction_type defaults to expense; blank transaction_date uses today's UTC date.",
   list_ledger_transactions: 'Show XMemo Ledger records.',
   get_monthly_ledger_summary: 'Summarize Ledger totals by month and currency.',
+  ledger: 'Multi-action XMemo Ledger tool for listing, summarizing, recording, updating, and deleting authorized Ledger transactions.',
+  open_ledger: 'Open the interactive XMemo Ledger workspace view filtered by period, category, currency, or search query.',
   forget: 'Permanently delete a memory by target.',
   create_memory_todo: 'Create a TODO/action item with an optional due time.',
   list_memory_todos: 'List open or completed TODO/action items.',
   complete_memory_todo: 'Mark a TODO/action item completed.',
+  todo: 'Multi-action XMemo TODO tool for listing, creating, updating, completing, and deleting authorized action items.',
+  open_todo_board: 'Open the interactive XMemo TODO board view with optional project, status, due-date, and search filters.',
   list_memory_versions: 'List available versions for a memory.',
   get_timeline: 'Read authorized timeline events newest first. Requires memory:read and makes no memory changes. Use it for recent history or session resumption; use recall_context for semantic multi-memory context. limit is clamped to 1-500; session_id and event_type are exact filters.',
   record_event: 'Record a significant session event, milestone, or decision.',
   update_state: 'Create or replace one scoped working-state record for resuming a task, next action, or blocker. Requires memory:write; it versions that state slot and refreshes its expiry without deleting other memories. Use remember for durable facts or record_event for history. Provide content or a structured state field; ttl_seconds=0 means no expiry.',
-  get_project_context: "Read one authorized project's bounded context pack: state, TODOs, decisions, timeline, recent memories, and optional durable recall. Requires memory:read; it does not mutate project memories, and access is audit-logged. Use an exact project_id for a whole-project snapshot; otherwise use recall_context. max_items/max_tokens bound the whole pack; recent_hours affects only timeline; durable_query requires include_durable_context."
+  get_project_context: "Read one authorized project's bounded context pack: state, TODOs, decisions, timeline, recent memories, and optional durable recall. Requires memory:read; it does not mutate project memories, and access is audit-logged. Use an exact project_id for a whole-project snapshot; otherwise use recall_context. max_items/max_tokens bound the whole pack; recent_hours affects only timeline; durable_query requires include_durable_context.",
+  get_project_summary: "Read a concise structured summary of one authorized project's goals, decisions, open items, and recent progress. Requires memory:read.",
+  project: 'Multi-action XMemo Project tool for reading and managing authorized projects, decisions, resources, and conversation links.',
+  open_project_workspace: 'Open the interactive XMemo Project workspace view for a selected project and tab.'
 };
 
 const STATIC_RECALL_TIME_SCHEMAS = {
@@ -80,11 +93,32 @@ const STATIC_RECALL_TIME_SCHEMAS = {
 const STATIC_TOOL_SCHEMAS = {
   remember: {
     content: { type: 'string', description: 'Text body to save.' },
-    path: { type: 'string', description: 'Category path, e.g. preferences, projects/xmemo.' }
+    path: { type: 'string', description: 'Category path, e.g. preferences, projects/xmemo.' },
+    create_project: { type: 'boolean', description: 'Automatically create the referenced project when saving under a new project path.' }
   },
   recall: {
     query: { type: 'string', description: 'Natural-language question or search text.' },
     ...STATIC_RECALL_TIME_SCHEMAS
+  },
+  search_memory: {
+    query: { type: 'string', description: 'Natural-language query or search phrase.' },
+    hypothetical_answer: STATIC_RECALL_TIME_SCHEMAS.hypothetical_answer,
+    limit: { type: 'integer', description: 'Maximum number of matching memories to return.' },
+    memory_type: { type: 'string', description: 'Optional memory type filter.' },
+    path_filter: { type: 'string', description: 'Case-insensitive memory-path pattern; % matches all paths.' },
+    prefer_working: { type: 'boolean', description: 'True prioritizes active working/session-state memories.' },
+    query_mode: STATIC_RECALL_TIME_SCHEMAS.query_mode,
+    since: STATIC_RECALL_TIME_SCHEMAS.since,
+    time_order: STATIC_RECALL_TIME_SCHEMAS.time_order,
+    until: STATIC_RECALL_TIME_SCHEMAS.until
+  },
+  read_memory: {
+    memory_id: { type: 'string', description: 'Exact XMemo memory reference to read.' },
+    anchor: { type: 'string', description: 'Optional heading or section anchor within the memory.' },
+    limit: { type: 'integer', description: 'Maximum characters or section items to read.' },
+    offset: { type: 'integer', description: 'Zero-based character or item offset for paged reads.' },
+    ordinal: { type: 'integer', description: 'Optional zero-based section or chunk ordinal to read.' },
+    version: { type: 'integer', description: 'Optional historical version number of the memory.' }
   },
   recall_context: {
     query: { type: 'string', description: 'Natural-language query used to rank memories for the context pack.' },
@@ -102,10 +136,27 @@ const STATIC_TOOL_SCHEMAS = {
     agent_instance_id: { type: 'string', default: '', description: 'Optional stable, non-secret agent instance ID for per-client attribution.' },
     ...STATIC_RECALL_TIME_SCHEMAS
   },
+  memory_overview: {
+    activity_type: { type: 'string', description: 'Optional activity type filter for overview counts.' },
+    group_by: { type: 'string', description: 'Optional comma-separated grouping dimensions for breakdowns.' },
+    limit: { type: 'integer', description: 'Maximum recent items to include in the overview.' },
+    memory_type: { type: 'string', description: 'Optional memory type filter.' },
+    section: { type: 'string', description: 'Optional overview section to return.' },
+    since: STATIC_RECALL_TIME_SCHEMAS.since,
+    top_n: { type: 'integer', description: 'Maximum number of top breakdown groups to return.' },
+    until: STATIC_RECALL_TIME_SCHEMAS.until
+  },
+  memory_activity: {
+    activity_type: { type: 'string', description: 'Optional activity type filter.' },
+    limit: { type: 'integer', description: 'Maximum number of activity events to return.' },
+    since: STATIC_RECALL_TIME_SCHEMAS.since,
+    until: STATIC_RECALL_TIME_SCHEMAS.until
+  },
   update_memory: {
     memory_id: { type: 'string', description: 'Exact XMemo memory reference.' },
     content: { type: 'string', description: 'Replacement memory content.' },
-    path: { type: 'string', description: 'Replacement memory path.' }
+    path: { type: 'string', description: 'Replacement memory path.' },
+    memory_type: { type: 'string', description: 'Optional replacement memory type classification.' }
   },
   explain_memory: {
     memory_id: { type: 'string', description: 'Exact XMemo memory reference.' },
@@ -142,6 +193,43 @@ const STATIC_TOOL_SCHEMAS = {
   get_monthly_ledger_summary: {
     months: { type: 'integer', description: 'Number of recent months to summarize.' }
   },
+  ledger: {
+    action: { type: 'string', description: 'Ledger action to perform (e.g., list, summary, add, update, delete).' },
+    transaction_id: { type: 'string', description: 'Exact Ledger transaction ID for read, update, or delete actions.' },
+    amount: { type: 'number', description: 'Positive transaction amount.' },
+    currency: { type: 'string', description: 'ISO currency code or recognized currency label.' },
+    category: { type: 'string', description: 'Optional Ledger category.' },
+    merchant: { type: 'string', description: 'Optional merchant, payer, or payee name.' },
+    item: { type: 'string', description: 'Purchased item, income source, refund, or transfer label.' },
+    note: { type: 'string', description: 'Optional note stored with the transaction.' },
+    payment_method: { type: 'string', description: 'Optional payment method.' },
+    transaction_date: { type: 'string', description: 'Transaction date in YYYY-MM-DD format.' },
+    transaction_type: { type: 'string', description: 'Transaction type: expense, income, refund, or transfer.' },
+    project_id: { type: 'string', description: 'Optional exact authorized project ID.' },
+    date_from: { type: 'string', description: 'Optional inclusive start date filter (YYYY-MM-DD).' },
+    date_to: { type: 'string', description: 'Optional inclusive end date filter (YYYY-MM-DD).' },
+    min_amount: { type: 'number', description: 'Optional minimum transaction amount filter.' },
+    max_amount: { type: 'number', description: 'Optional maximum transaction amount filter.' },
+    months: { type: 'integer', description: 'Number of recent months to summarize.' },
+    query: { type: 'string', description: 'Optional text query across Ledger records.' },
+    limit: { type: 'integer', description: 'Maximum number of transactions to return.' },
+    offset: { type: 'integer', description: 'Zero-based pagination offset.' },
+    owner_timezone: STATIC_RECALL_TIME_SCHEMAS.owner_timezone,
+    patch: { type: 'object', description: 'Partial field update payload for transaction updates.' },
+    expected_version: { type: 'integer', description: 'Expected optimistic-concurrency version for updates.' }
+  },
+  open_ledger: {
+    category: { type: 'string', description: 'Optional Ledger category filter.' },
+    currency: { type: 'string', description: 'Optional ISO currency code filter.' },
+    date_from: { type: 'string', description: 'Optional inclusive start date (YYYY-MM-DD).' },
+    date_to: { type: 'string', description: 'Optional inclusive end date (YYYY-MM-DD).' },
+    owner_timezone: STATIC_RECALL_TIME_SCHEMAS.owner_timezone,
+    period: { type: 'string', description: 'Optional calendar period preset for the Ledger view.' },
+    project_id: { type: 'string', description: 'Optional exact authorized project ID filter.' },
+    search: { type: 'string', description: 'Optional text filter for the Ledger view.' },
+    transaction_type: { type: 'string', description: 'Optional transaction type filter.' },
+    view: { type: 'string', description: 'Optional initial Ledger tab or visualization mode.' }
+  },
   forget: {
     target: { type: 'string', description: 'The memory to forget: current or an exact memory ID.' },
     reason: { type: 'string', description: 'Optional deletion reason.' }
@@ -156,6 +244,37 @@ const STATIC_TOOL_SCHEMAS = {
   },
   complete_memory_todo: {
     todo_id: { type: 'string', description: 'The memory TODO/action-item ID to complete.' }
+  },
+  todo: {
+    action: { type: 'string', description: 'TODO action to perform (e.g., list, create, update, complete, delete).' },
+    todo_id: { type: 'string', description: 'Exact TODO item ID for read, update, complete, or delete actions.' },
+    title: { type: 'string', description: 'Short TODO title.' },
+    content: { type: 'string', description: 'Full text body of the TODO item.' },
+    note: { type: 'string', description: 'Optional completion or status note.' },
+    status: { type: 'string', description: 'Target TODO status value.' },
+    item_status: { type: 'string', description: 'Optional TODO status filter when listing items.' },
+    priority: { type: 'string', description: 'Optional TODO priority level.' },
+    project_id: { type: 'string', description: 'Optional exact authorized project ID.' },
+    due_at: { type: 'string', description: 'Optional ISO 8601 due timestamp.' },
+    due_before: { type: 'string', description: 'Optional upper due-date filter.' },
+    owner_timezone: STATIC_RECALL_TIME_SCHEMAS.owner_timezone,
+    query: { type: 'string', description: 'Optional search query for TODO items.' },
+    search: { type: 'string', description: 'Optional text filter across TODO titles and notes.' },
+    cursor: { type: 'string', description: 'Optional pagination cursor.' },
+    limit: { type: 'integer', description: 'Maximum number of TODO items to return.' },
+    expected_version: { type: 'integer', description: 'Expected optimistic-concurrency version for mutations.' },
+    client_mutation_id: { type: 'string', description: 'Optional idempotency token for client mutations.' },
+    confirm_delete_all: { type: 'boolean', description: 'Explicit confirmation flag required before bulk TODO deletion.' }
+  },
+  open_todo_board: {
+    assignee_filter: { type: 'string', description: 'Optional assignee filter for the TODO board.' },
+    cursor: { type: 'string', description: 'Optional pagination cursor.' },
+    due_range: { type: 'string', description: 'Optional due-date window preset.' },
+    owner_timezone: STATIC_RECALL_TIME_SCHEMAS.owner_timezone,
+    project_id: { type: 'string', description: 'Optional exact authorized project ID filter.' },
+    search: { type: 'string', description: 'Optional text search filter for the TODO board.' },
+    source_filter: { type: 'string', description: 'Optional TODO source filter.' },
+    status_filter: { type: 'string', description: 'Optional TODO status filter.' }
   },
   list_memory_versions: {
     memory_id: { type: 'string', description: 'Exact XMemo memory reference.' }
@@ -193,51 +312,130 @@ const STATIC_TOOL_SCHEMAS = {
     output_json: { type: 'boolean', default: false, description: 'True returns the full structured pack; false returns a text summary.' },
     agent_id: { type: 'string', default: '', description: 'Optional client-supplied agent label for memory attribution.' },
     agent_instance_id: { type: 'string', default: '', description: 'Optional stable, non-secret agent instance ID for per-client attribution.' }
+  },
+  get_project_summary: {
+    project_id: { type: 'string', description: 'Exact authorized project ID; project names are not accepted.' },
+    focus: { type: 'string', description: 'Optional aspect or question to emphasize in the project summary.' }
+  },
+  project: {
+    action: { type: 'string', description: 'Project action to perform (e.g., list, get, create, update, archive, manage entities).' },
+    entity: { type: 'string', description: 'Optional project sub-entity type (decision, resource_link, conversation_link).' },
+    project_id: { type: 'string', description: 'Exact authorized project ID.' },
+    name: { type: 'string', description: 'Project display name.' },
+    description: { type: 'string', description: 'Project summary or description.' },
+    title: { type: 'string', description: 'Entity or decision title.' },
+    content: { type: 'string', description: 'Body content for a project note or entity.' },
+    context: { type: 'string', description: 'Background context for a project decision.' },
+    new_context: { type: 'string', description: 'Updated context when revising a project decision.' },
+    decision: { type: 'string', description: 'Decision statement recorded for the project.' },
+    decision_ref: { type: 'string', description: 'Exact project decision reference ID.' },
+    rationale: { type: 'string', description: 'Reasoning behind the recorded decision.' },
+    resolution: { type: 'string', description: 'Resolution status or outcome for a decision.' },
+    options: { type: 'array', description: 'Evaluated options considered for a project decision.' },
+    memory_ref: { type: 'string', description: 'Linked XMemo memory reference ID.' },
+    review_due_at: { type: 'string', description: 'Optional ISO 8601 timestamp when a decision should be reviewed.' },
+    resource_link_ref: { type: 'string', description: 'Exact project resource link reference ID.' },
+    resource_type: { type: 'string', description: 'Classification of a linked external resource.' },
+    conversation_link_ref: { type: 'string', description: 'Exact project conversation link reference ID.' },
+    uri: { type: 'string', description: 'External resource or conversation URI.' },
+    provider: { type: 'string', description: 'External provider identifier for a linked resource or conversation.' },
+    provider_ref: { type: 'string', description: 'Provider-specific external identifier.' },
+    source_label: { type: 'string', description: 'Human-readable source label for a linked artifact.' },
+    excerpt: { type: 'string', description: 'Relevant excerpt from a linked resource or conversation.' },
+    occurred_at: { type: 'string', description: 'ISO 8601 timestamp when the linked event or conversation occurred.' },
+    date_display: { type: 'string', description: 'Formatted display date associated with an entity.' },
+    linked_entity_refs: { type: 'array', description: 'Related project entity reference IDs.' },
+    access_state: { type: 'string', description: 'Project access or lifecycle state filter.' },
+    default_source_mode: { type: 'string', description: 'Default source filter mode for the project workspace.' },
+    default_tab: { type: 'string', description: 'Default workspace tab opened for the project.' },
+    project_tags: { type: 'array', description: 'Tags assigned to the project.' },
+    tags: { type: 'array', description: 'Tags assigned to the target project entity.' },
+    timezone: { type: 'string', description: 'IANA timezone associated with the project.' },
+    patch: { type: 'object', description: 'Partial field update payload for project or entity updates.' },
+    expected_version: { type: 'integer', description: 'Expected optimistic-concurrency version for mutations.' },
+    client_mutation_id: { type: 'string', description: 'Optional idempotency token for client mutations.' }
+  },
+  open_project_workspace: {
+    initial_tab: { type: 'string', description: 'Optional initial tab to focus in the project workspace.' },
+    project: { type: 'string', description: 'Optional project slug or name selector.' },
+    project_id: { type: 'string', description: 'Optional exact authorized project ID.' },
+    source_mode: { type: 'string', description: 'Optional source filter mode for the workspace.' }
   }
 };
 
 const STATIC_TOOL_REQUIRED = {
   remember: ['content', 'path'],
   recall: ['query'],
+  search_memory: ['query'],
+  read_memory: ['memory_id'],
   recall_context: ['query'],
   update_memory: ['memory_id'],
   explain_memory: ['memory_id'],
   restore_memory: ['memory_id'],
   add_expense: ['item', 'amount'],
+  ledger: ['action'],
   create_memory_todo: ['content'],
   complete_memory_todo: ['todo_id'],
+  todo: ['action'],
   list_memory_versions: ['memory_id'],
   record_event: ['content'],
   get_project_context: ['project_id'],
+  get_project_summary: ['project_id'],
+  project: ['action']
 };
 
 const READ_ONLY_STATIC_TOOLS = new Set([
+  'search_memory',
+  'read_memory',
   'recall_context',
+  'memory_overview',
+  'memory_activity',
+  'open_ledger',
+  'open_todo_board',
+  'get_timeline',
   'get_project_context',
-  'get_timeline'
+  'get_project_summary',
+  'open_project_workspace'
+]);
+
+const MULTI_ACTION_STATIC_TOOLS = new Set([
+  'project',
+  'todo',
+  'ledger'
 ]);
 
 const STATIC_TOOL_NAMES = [
   'get_mcp_identity',
   'remember',
   'recall',
+  'search_memory',
+  'read_memory',
   'recall_context',
   'memory_stats',
+  'memory_overview',
+  'memory_activity',
   'update_memory',
   'explain_memory',
   'restore_memory',
   'add_expense',
   'list_ledger_transactions',
   'get_monthly_ledger_summary',
+  'ledger',
+  'open_ledger',
   'forget',
   'create_memory_todo',
   'list_memory_todos',
   'complete_memory_todo',
+  'todo',
+  'open_todo_board',
   'list_memory_versions',
   'get_timeline',
   'record_event',
   'update_state',
-  'get_project_context'
+  'get_project_context',
+  'get_project_summary',
+  'project',
+  'open_project_workspace'
 ];
 
 export const STATIC_TOOLS = STATIC_TOOL_NAMES.map((name) => ({
@@ -264,7 +462,16 @@ export const STATIC_TOOLS = STATIC_TOOL_NAMES.map((name) => ({
           openWorldHint: false
         }
       }
-    : {})
+    : MULTI_ACTION_STATIC_TOOLS.has(name)
+      ? {
+          annotations: {
+            readOnlyHint: false,
+            destructiveHint: true,
+            idempotentHint: false,
+            openWorldHint: false
+          }
+        }
+      : {})
 }));
 
 const SERVER_INFO = {
@@ -404,12 +611,25 @@ const SERVER_CAPABILITIES = {
  * writes responses to stdout.
  */
 export async function startStdioServer(env = process.env) {
-  let token = normalizeToken(env[TOKEN_ENV_VAR] || env.MEMORY_OS_API_KEY || env.MEMORY_OS_MCP_TOKEN);
+  const envToken = normalizeToken(env[TOKEN_ENV_VAR] || env.MEMORY_OS_API_KEY || env.MEMORY_OS_MCP_TOKEN);
+  let credential = null;
+  let token = envToken;
+  const tokenSource = envToken ? 'environment' : 'credential-file';
   if (!token) {
-    const credential = await readStoredCredential(env);
+    credential = await readStoredCredential(env);
     token = normalizeToken(credential.token);
   }
-  const baseUrl = (env.XMEMO_URL || env.MEMORY_OS_URL || DEFAULT_SERVICE_URL).replace(/\/$/, '');
+  const rawBaseUrl = (env.XMEMO_BASE_URL || env.XMEMO_URL || env.MEMORY_OS_BASE_URL || env.MEMORY_OS_URL || DEFAULT_SERVICE_URL).replace(/\/$/, '');
+  let baseUrl = DEFAULT_SERVICE_URL;
+  let originError = null;
+  try {
+    baseUrl = assertServiceOrigin(rawBaseUrl);
+    if (token && (tokenSource === 'environment' || credential?.metadata?.baseUrl || credential?.metadata?.origin)) {
+      assertCredentialOrigin({ baseUrl, token, tokenSource, credential, env });
+    }
+  } catch (error) {
+    originError = error;
+  }
   const mcpUrl = `${baseUrl}/mcp`;
 
   // Track session state
@@ -417,7 +637,7 @@ export async function startStdioServer(env = process.env) {
   let remoteAvailable = false;
 
   // Attempt remote initialize to check availability
-  if (token) {
+  if (token && !originError) {
     remoteAvailable = await probeRemote(mcpUrl, token);
   }
 
@@ -435,7 +655,7 @@ export async function startStdioServer(env = process.env) {
       continue;
     }
 
-    const response = await handleRequest(request, { token, mcpUrl, remoteAvailable, sessionId });
+    const response = await handleRequest(request, { token, mcpUrl, remoteAvailable, sessionId, originError });
     if (response) {
       if (response._sessionId) {
         sessionId = response._sessionId;
@@ -534,6 +754,9 @@ async function handleToolsCall(id, params, ctx) {
     return makeError(id, -32002,
       `Authentication required. Set the ${TOKEN_ENV_VAR} environment variable or run: xmemo login`
     );
+  }
+  if (ctx.originError) {
+    return makeError(id, -32002, ctx.originError.message);
   }
   if (!ctx.remoteAvailable) {
     return makeError(id, -32002,

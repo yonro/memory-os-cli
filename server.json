@@ -8,7 +8,7 @@
     "url": "https://github.com/yonro/memory-os-cli",
     "source": "github"
   },
-  "version": "0.4.346",
+  "version": "0.4.496",
   "remotes": [
     {
       "type": "streamable-http",

@@ -268,3 +268,165 @@ test('CLI-01 knowledge document help declares its conditional memory scope', () 
   assert.deepEqual(schema.conditionalScopes, ['memory:write', 'memory:read', 'knowledge:read']);
   assert.match(schema.scopeNotes[0], /Document upload/);
 });
+
+test('CLI-01 distinguishes commercial 409 capacity/readiness/schema refusals from CAS revision conflicts', async () => {
+  // 1. Capacity exceeded -> non-retryable, Console /me or upgrade guidance
+  const capacityClient = createServiceClient({
+    baseUrl: 'https://api.example.test',
+    token: 'synthetic-token-value',
+    io: ioWith(async () => new Response(JSON.stringify({
+      detail: { code: 'inventory_capacity_exceeded', reason: 'quota_exhausted', retryable: false }
+    }), { status: 409 }))
+  });
+  await assert.rejects(
+    capacityClient.request({ method: 'POST', path: '/api/v1/remember', body: {}, sideEffect: true }),
+    (error) => error.code === 'CONFLICT'
+      && error.retryable === false
+      && /Console \(\/me\)|upgrade your plan/i.test(error.nextAction)
+      && !/Reload the latest resource/i.test(error.nextAction)
+  );
+
+  // 2. Transient inventory readiness 409 -> retryable: true, bounded read retries succeed
+  let transientCalls = 0;
+  const transientClient = createServiceClient({
+    baseUrl: 'https://api.example.test',
+    token: 'synthetic-token-value',
+    io: ioWith(async () => {
+      transientCalls += 1;
+      if (transientCalls === 1) {
+        return new Response(JSON.stringify({
+          detail: { code: 'inventory_census_incomplete', reason: 'reconciling', retryable: true, retry_after_seconds: 0 }
+        }), { status: 409 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    })
+  });
+  const recovered = await transientClient.request({ method: 'GET', path: '/api/v1/recall', retry: 'bounded' });
+  assert.deepEqual(recovered.data, { items: [] });
+  assert.equal(transientCalls, 2);
+
+  // 3. Schema prerequisite missing -> non-retryable, BYODB migration guidance
+  const schemaClient = createServiceClient({
+    baseUrl: 'https://api.example.test',
+    token: 'synthetic-token-value',
+    io: ioWith(async () => new Response(JSON.stringify({
+      detail: 'BYODB receipt schema missing',
+      code: 'inventory_byodb_receipt_schema_missing'
+    }), { status: 409 }))
+  });
+  await assert.rejects(
+    schemaClient.request({ method: 'POST', path: '/v1/memories/import', body: {}, sideEffect: true }),
+    (error) => error.code === 'CONFLICT' && error.retryable === false && /BYODB schema migrations/i.test(error.nextAction)
+  );
+
+  // 4. Ordinary CAS revision conflict -> still advises reloading latest resource
+  const casClient = createServiceClient({
+    baseUrl: 'https://api.example.test',
+    token: 'synthetic-token-value',
+    io: ioWith(async () => new Response(JSON.stringify({ detail: 'expected_revision_id mismatch' }), { status: 409 }))
+  });
+  await assert.rejects(
+    casClient.request({ method: 'PUT', path: '/v1/skills/s1/content', body: {}, sideEffect: true }),
+    (error) => error.code === 'CONFLICT' && error.retryable === false && /Reload the latest resource/i.test(error.nextAction)
+  );
+});
+
+test('CLI-01 classifies commercial 403 entitlement codes and non-retryable 429 quota_exhausted', async () => {
+  for (const [code, expectedPattern] of [
+    ['byodb_plan_required_for_write', /BYODB plan status.*upgrade your plan/i],
+    ['byodb_managed_service_stopped', /BYODB plan status.*upgrade your plan/i],
+    ['usage_feature_denied', /not enabled for your current plan/i],
+    ['usage_subject_denied', /not enabled for your current plan/i],
+    ['inventory_subject_denied', /not enabled for your current plan/i]
+  ]) {
+    const client = createServiceClient({
+      baseUrl: 'https://api.example.test',
+      token: 'synthetic-token-value',
+      io: ioWith(async () => new Response(JSON.stringify({ detail: { code, reason: 'entitlement', retryable: false } }), { status: 403 }))
+    });
+    await assert.rejects(
+      client.request({ method: 'GET', path: '/api/v1/recall' }),
+      (error) => error.code === 'PERMISSION_DENIED' && error.retryable === false && expectedPattern.test(error.nextAction)
+    );
+  }
+
+  let quotaCalls = 0;
+  const quotaClient = createServiceClient({
+    baseUrl: 'https://api.example.test',
+    token: 'synthetic-token-value',
+    io: ioWith(async () => {
+      quotaCalls += 1;
+      return new Response(JSON.stringify({
+        detail: { code: 'usage_capacity_exceeded', reason: 'quota_exhausted', retryable: false }
+      }), { status: 429 });
+    })
+  });
+  await assert.rejects(
+    quotaClient.request({ method: 'GET', path: '/api/v1/recall', retry: 'bounded' }),
+    (error) => error.code === 'RATE_LIMITED' && error.retryable === false && /quota is exhausted/i.test(error.nextAction)
+  );
+  assert.equal(quotaCalls, 1, 'quota_exhausted 429 must not retry');
+});
+
+test('CLI-02 environment credential origin guard blocks untrusted --base-url and honors XMEMO_TRUSTED_ORIGIN', async () => {
+  // 1. Env token (XMEMO_KEY or MEMORY_OS_API_KEY) blocked on untrusted --base-url
+  await assert.rejects(
+    () => serviceContext(['--base-url', 'https://attacker.example.test'], {
+      env: { MEMORY_OS_API_KEY: 'env-token-value' },
+      fetch: async () => new Response('{}')
+    }),
+    (error) => error.code === 'CREDENTIAL_ORIGIN_MISMATCH' && error.httpStatus === 401
+  );
+
+  // 2. Env token allowed when XMEMO_TRUSTED_ORIGIN matches --base-url
+  const trusted = await serviceContext(['--base-url', 'https://trusted.example.test'], {
+    env: { MEMORY_OS_API_KEY: 'env-token-value', XMEMO_TRUSTED_ORIGIN: 'https://trusted.example.test' },
+    fetch: async () => new Response('{}')
+  });
+  assert.equal(trusted.baseUrl, 'https://trusted.example.test');
+  assert.equal(trusted.token, 'env-token-value');
+
+  // 3. XMEMO_TRUSTED_ORIGIN takes precedence and blocks mismatched XMEMO_BASE_URL
+  await assert.rejects(
+    () => serviceContext([], {
+      env: {
+        XMEMO_KEY: 'env-token-value',
+        XMEMO_BASE_URL: 'https://other.example.test',
+        XMEMO_TRUSTED_ORIGIN: 'https://trusted.example.test'
+      },
+      fetch: async () => new Response('{}')
+    }),
+    (error) => error.code === 'CREDENTIAL_ORIGIN_MISMATCH'
+  );
+
+  // 4. Surrogate hsurr: token restricted strictly to default https://xmemo.dev
+  await assert.rejects(
+    () => serviceContext([], {
+      env: {
+        XMEMO_KEY: 'hsurr:surrogate-secret',
+        XMEMO_BASE_URL: 'https://trusted.example.test',
+        XMEMO_TRUSTED_ORIGIN: 'https://trusted.example.test'
+      },
+      fetch: async () => new Response('{}')
+    }),
+    (error) => error.code === 'CREDENTIAL_ORIGIN_MISMATCH' && /Meta Muse surrogate/i.test(error.message)
+  );
+
+  // 5. OpenClaw sentinel requires active egress proxy and default origin
+  await assert.rejects(
+    () => serviceContext([], {
+      env: { XMEMO_KEY: 'oc-sent-v2.abc_123.end' },
+      fetch: async () => new Response('{}')
+    }),
+    (error) => error.code === 'CREDENTIAL_ORIGIN_MISMATCH' && /egress proxy/i.test(error.message)
+  );
+  const openclawOk = await serviceContext([], {
+    env: {
+      XMEMO_KEY: 'oc-sent-v2.abc_123.end',
+      HTTPS_PROXY: 'http://127.0.0.1:9090',
+      NODE_USE_ENV_PROXY: '1'
+    },
+    fetch: async () => new Response('{}')
+  });
+  assert.equal(openclawOk.baseUrl, 'https://xmemo.dev');
+});

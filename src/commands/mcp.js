@@ -26,6 +26,7 @@ import {
 import {
   agentInstanceGenerationPolicy,
   mcpConfigTemplate,
+  mcpCopilotOAuthTemplate,
   mcpLocalProxyTemplate
 } from '../mcp/core/templates.js';
 import fs from 'node:fs/promises';
@@ -150,18 +151,25 @@ export async function mcpCommand(args, io) {
     const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
     const mcpUrl = endpointUrl(baseUrl, '/mcp');
     const targetClient = getClient(clientId) || MCP_CLIENTS.get(clientId);
-    const useLocalProxy = targetClient?.mcp?.configKind === 'local-proxy' && !hasFlag(args, '--remote-env');
+    const auth = optionValue(args, '--auth');
+    const supportedModes = targetClient?.mcp?.supportsAuthMode;
+    if (auth && (!Array.isArray(supportedModes) || !supportedModes.includes(auth))) {
+      const supportedSummary = CLIENT_REGISTRY
+        .filter((c) => Array.isArray(c.mcp?.supportsAuthMode))
+        .map((c) => `${c.id} (${c.mcp.supportsAuthMode.join('|')})`)
+        .join(', ');
+      throw new UsageError(`--auth ${auth} is not supported for ${targetClient?.label ?? rawClientId}. Supported --auth modes: ${supportedSummary}.`);
+    }
+    const isCopilotOAuth = targetClient?.mcp?.configKind === 'local-proxy' && auth === 'oauth';
+    const useLocalProxy = targetClient?.mcp?.configKind === 'local-proxy' && !isCopilotOAuth && !hasFlag(args, '--remote-env');
     const proxyPort = parsePositiveInteger(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
     const proxyUrl = `http://${DEFAULT_PROXY_HOST}:${proxyPort}/mcp`;
-    const auth = optionValue(args, '--auth');
-    const authModeClient = CLIENT_REGISTRY.find((c) => c.mcp?.supportsAuthMode);
-    if (auth && (clientId !== authModeClient?.id || !['oauth', 'key'].includes(auth))) {
-      throw new UsageError(`--auth oauth|key is supported only for ${authModeClient?.label ?? 'Kiro'}.`);
-    }
     const templateOptions = { mcpClients: MCP_CLIENTS, auth };
-    const template = useLocalProxy
-      ? mcpLocalProxyTemplate(clientId, proxyUrl, templateOptions)
-      : mcpConfigTemplate(clientId, mcpUrl, templateOptions);
+    const template = isCopilotOAuth
+      ? mcpCopilotOAuthTemplate(clientId, mcpUrl, templateOptions)
+      : useLocalProxy
+        ? mcpLocalProxyTemplate(clientId, proxyUrl, templateOptions)
+        : mcpConfigTemplate(clientId, mcpUrl, templateOptions);
 
     if (hasFlag(args, '--json')) {
       writeLine(io.stdout, JSON.stringify(template, null, 2));
@@ -276,9 +284,14 @@ export async function mcpCommand(args, io) {
   const rawTarget = args[1] ?? '';
   const target = resolveClientAlias(rawTarget);
   const auth = optionValue(args, '--auth');
-  const authModeClient = CLIENT_REGISTRY.find((c) => c.mcp?.supportsAuthMode);
-  if (auth && (target !== authModeClient?.id || !['oauth', 'key'].includes(auth))) {
-    throw new UsageError(`--auth oauth|key is supported only for ${authModeClient?.label ?? 'Kiro'}.`);
+  const targetMeta = getClient(target);
+  const supportedModes = targetMeta?.mcp?.supportsAuthMode;
+  if (auth && (!Array.isArray(supportedModes) || !supportedModes.includes(auth))) {
+    const supportedSummary = CLIENT_REGISTRY
+      .filter((c) => Array.isArray(c.mcp?.supportsAuthMode))
+      .map((c) => `${c.id} (${c.mcp.supportsAuthMode.join('|')})`)
+      .join(', ');
+    throw new UsageError(`--auth ${auth} is not supported for ${targetMeta?.label ?? rawTarget}. Supported --auth modes: ${supportedSummary}.`);
   }
   const client = MCP_CLIENTS.get(target);
 
@@ -289,7 +302,8 @@ export async function mcpCommand(args, io) {
   const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
   const configPath = optionValue(args, '--config') ?? (typeof client.defaultConfigPath === 'function' ? client.defaultConfigPath(io.env) : null);
   const mcpUrl = endpointUrl(baseUrl, '/mcp');
-  const isLocalProxy = client.configKind === 'local-proxy';
+  const isCopilotOAuth = client.configKind === 'local-proxy' && auth === 'oauth';
+  const isLocalProxy = client.configKind === 'local-proxy' && !isCopilotOAuth;
   const proxyPort = parsePositiveInteger(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
   const proxyUrl = `http://${DEFAULT_PROXY_HOST}:${proxyPort}/mcp`;
   const targetUrl = isLocalProxy ? proxyUrl : mcpUrl;
@@ -325,11 +339,11 @@ export async function mcpCommand(args, io) {
       }, null, 2));
       return 0;
     }
-    const oauthClient = (usesClientOAuth(target) && auth !== 'key');
+    const oauthClient = isCopilotOAuth || (usesClientOAuth(target) && auth !== 'key');
     writeLine(io.stdout, JSON.stringify({
       client: target,
       label: client.label,
-      configKind: client.configKind,
+      configKind: isCopilotOAuth ? 'json' : client.configKind,
       configPath,
       serverName: MCP_SERVER_NAME,
       url: mcpUrl,
@@ -352,16 +366,29 @@ export async function mcpCommand(args, io) {
       writeLine(io.stdout, `Next: keep \`${COMMAND_NAME} mcp proxy --port ${proxyPort}\` running while you use ${client.label}.`);
       return 0;
     }
-    if ((usesClientOAuth(target) && auth !== 'key')) {
+    if (isCopilotOAuth || (usesClientOAuth(target) && auth !== 'key')) {
       writeLine(io.stdout, `Token value was not written. ${client.label} will complete MCP OAuth on first use.`);
     } else {
       writeLine(io.stdout, `Token value was not written. ${client.label} will read ${TOKEN_ENV_VAR} from the environment.`);
     }
     writeCredentialHint(io, client, mcpUrl);
-    writeLine(io.stdout, `Agent instance ID stored outside git: ${identity.path}`);
+    if (!isCopilotOAuth) {
+      writeLine(io.stdout, `Agent instance ID stored outside git: ${identity.path}`);
+    }
     if (typeof client.mcp?.writeNextSteps === 'function') {
       client.mcp.writeNextSteps(io);
     }
+    return 0;
+  }
+
+  if (isCopilotOAuth) {
+    const template = mcpCopilotOAuthTemplate(target, mcpUrl, { mcpClients: MCP_CLIENTS });
+    writeLine(io.stdout, `Add this to your ${client.label} config (${configPath}):`);
+    writeLine(io.stdout, '');
+    writeLine(io.stdout, JSON.stringify(template.snippet, null, 2));
+    writeLine(io.stdout, '');
+    writeLine(io.stdout, `Restart ${client.label} and complete its MCP OAuth flow. No token value or local proxy is needed.`);
+    writeLine(io.stdout, `Run \`${COMMAND_NAME} mcp add ${target} --auth oauth --write\` to write this configuration automatically.`);
     return 0;
   }
 

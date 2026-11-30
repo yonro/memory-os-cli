@@ -99,12 +99,17 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
     if (p.endsWith('/i1/content')) { assert.equal(b.expected_current_revision_id, 'k1'); knowledgeRevision = 'k2'; knowledgeVersion = 2; return respond(res, { version: 2, current_revision_id: 'k2' }); }
     if (p === '/api/v1/knowledge-items/i1' && r.method === 'PATCH') { assert.equal(b.expected_version, 2); return respond(res, { version: 3, status: 'published' }); }
     if (p.endsWith('/dream/settings')) return respond(res, { enabled: true, mode: 'confirm_each_run', entitlement: { can_preview: true, can_apply: true } });
-    if (p.endsWith('/dream/runs')) { assert.deepEqual(Object.keys(b).sort(), ['idempotency_key', 'window_days']); assert.equal(r.url.searchParams.get('team_id'), 't1'); return respond(res, { run: { id: 'r1', status: 'queued' } }, 201); }
-    if (p.endsWith('/dream/runs/r1')) return respond(res, { run: { id: 'r1', status: 'succeeded', confirmation_version: 'sha256:run1', settings_version: 3 }, items: [{ id: 'd1', generated_content: 'synthetic' }] });
+    if (p.endsWith('/dream/runs') && r.method === 'GET') return respond(res, { runs: [{ id: 'r1', status: 'succeeded' }] });
+    if (p.endsWith('/dream/runs') && r.method === 'POST') { assert.deepEqual(Object.keys(b).sort(), ['idempotency_key', 'window_days']); assert.equal(r.url.searchParams.get('team_id'), 't1'); return respond(res, { run: { id: 'r1', status: 'queued' } }, 201); }
+    if (p.endsWith('/dream/runs/r1') && r.method === 'GET') return respond(res, { run: { id: 'r1', status: 'succeeded', confirmation_version: 'sha256:run1', settings_version: 3 }, items: [{ id: 'd1', generated_content: 'synthetic' }] });
+    if (p.endsWith('/dream/runs/r1/outcomes')) { assert.equal(r.url.searchParams.get('kind'), 'digest'); return respond(res, { outcomes: [{ id: 'out-1', kind: 'digest', title: 'Digest', summary: 'All clear' }], total: 1 }); }
+    if (p.endsWith('/dream/feed')) return respond(res, { items: [{ id: 'feed-1', title: 'Insight' }] });
+    if (p.endsWith('/dream/runs/r1/cancel')) return respond(res, { run: { id: 'r1', status: 'cancelled' } });
     if (p.endsWith('/dream/runs/r1/confirm')) { assert.equal(b.expected_run_version, 'sha256:run1'); assert.equal(b.item_id, 'd1'); return respond(res, { created: true, memory_id: 'm2' }); }
     if (p === '/v1/skills/create') { assert.equal(b.publish, false); return respond(res, { skill_id: 's1', revision_id: 'srev1', status: 'draft' }, 201); }
-    if (p === '/v1/skills') return respond(res, [{ skill_id: 's1' }]);
+    if (p === '/v1/skills') return respond(res, [{ skill_id: 's1', slug: 'synthetic-skill' }]);
     if (p === '/v1/skills/s1') return respond(res, { skill: { skill_id: 's1' }, latest_revision: { revision_id: 'srev1', status: 'published' }, published_revision: { revision_id: 'srev1', status: 'published' } });
+    if (p === '/v1/skills/s1/render') { assert.equal(r.url.searchParams.get('format'), 'markdown'); return respond(res, { skill_id: 's1', revision_id: 'srev1', content: '# Synthetic skill\n' }); }
     if (p === '/v1/skills/s1/components') { assert.equal(r.url.searchParams.get('revision_id'), 'srev1'); return respond(res, [{ type: 'script', logical_path: 'scripts/run.py' }]); }
     if (p === '/v1/skills/s1/content') { assert.equal(b.expected_revision_id, 'srev1'); return respond(res, { revision_id: 'srev2', status: 'draft' }); }
     if (p === '/v1/skills/s1/execute') { assert.equal(b.revision_id, 'srev1'); assert.equal(b.timeout_seconds, 30); assert.deepEqual(b.input_args, { text: 'synthetic' }); return respond(res, { status: 'success', exit_code: 0, execution_id: 'e1', stdout: 'ok', stderr: '' }); }
@@ -145,9 +150,13 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
   assert.equal(pinnedPage.meta.readReceipt.displayedRevision, 'k1');
   assert.equal(api.requests.filter((r) => r.method === 'GET' && r.url.pathname === '/api/v1/knowledge-items/i1').length, 1);
   await call(['dream', 'preview'], { window_days: 7, wait: true, wait_timeout: 3000, team_id: 't1' });
+  await call(['dream', 'list']);
+  await call(['dream', 'digest', 'r1']);
+  await call(['dream', 'feed']);
   const dreamView = path.join(directory, 'dream.json');
   await fs.writeFile(dreamView, JSON.stringify(await call(['dream', 'show', 'r1'])));
   await call(['dream', 'apply', 'r1', '--item', 'd1', '--from', dreamView, '--yes']);
+  await call(['dream', 'cancel', 'r1', '--yes']);
   const source = path.join(directory, 'SKILL.md');
   await fs.writeFile(source, '# Synthetic skill\n');
   const created = await call(['cloud-skill', 'add', '--file', source]);
@@ -156,6 +165,7 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
   await call(['cloud-skill', 'list']);
   const skillView = path.join(directory, 'skill.json');
   await fs.writeFile(skillView, JSON.stringify(await call(['cloud-skill', 'show', 's1'])));
+  await call(['cloud-skill', 'render', 's1', '--format', 'markdown']);
   await call(['cloud-skill', 'update', 's1', '--from', skillView, '--file', source]);
   await call(['cloud-skill', 'run', 's1', '--from', skillView, '--yes'], { input_args: { text: 'synthetic' } });
   assert.deepEqual([...completed].sort(), COMMAND_REGISTRY.map((r) => r.command).sort());
@@ -172,7 +182,7 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
     assert.equal(schema.command, spec.command);
     assert.ok(schema.inputSchema.examples.length);
     const failure = await child(process.execPath, [binary, ...spec.command.split('.'), '--json'], { cwd: directory, env: { ...env, XMEMO_KEY: '' } });
-    const commandsWithNoRequiredLocalInput = new Set(['state.restore', 'restart.snapshot', 'dream.preview', 'cloud-skill.list', 'memory.list']);
+    const commandsWithNoRequiredLocalInput = new Set(['state.restore', 'restart.snapshot', 'dream.preview', 'dream.list', 'dream.feed', 'cloud-skill.list', 'memory.list']);
     assert.equal(failure.code, commandsWithNoRequiredLocalInput.has(spec.command) ? 3 : 2, failure.stdout);
     assert.equal(JSON.parse(failure.stdout).ok, false);
   }

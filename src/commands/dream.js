@@ -20,13 +20,21 @@ export async function dreamCommand(args, io) {
     if (subcommand !== 'help' && writeHumanServiceHelp(io, `dream.${subcommand}`)) return 0;
     writeLine(io.stdout, 'Dream commands:');
     writeLine(io.stdout, '  xmemo dream preview [--window-days <n>] [--wait] [--json]');
+    writeLine(io.stdout, '  xmemo dream list [--limit <n>] [--team <id>] [--json]');
     writeLine(io.stdout, '  xmemo dream show <run-id> [--wait] [--json]');
+    writeLine(io.stdout, '  xmemo dream digest <run-id> [--kind <kind>] [--limit <n>] [--offset <n>] [--team <id>] [--json]');
+    writeLine(io.stdout, '  xmemo dream feed [--limit <n>] [--team <id>] [--json]');
     writeLine(io.stdout, '  xmemo dream apply <run-id> --item <id> --from <view.json> --yes [--json]');
+    writeLine(io.stdout, '  xmemo dream cancel <run-id> --yes [--team <id>] [--json]');
     return 0;
   }
   if (subcommand === 'preview') return await run('dream.preview', args.slice(1), io, previewDream);
+  if (subcommand === 'list') return await run('dream.list', args.slice(1), io, listDream);
   if (subcommand === 'show') return await run('dream.show', args.slice(1), io, showDream, preflightReceiptOut);
+  if (subcommand === 'digest') return await run('dream.digest', args.slice(1), io, digestDream);
+  if (subcommand === 'feed') return await run('dream.feed', args.slice(1), io, feedDream);
   if (subcommand === 'apply') return await run('dream.apply', args.slice(1), io, applyDream);
+  if (subcommand === 'cancel') return await run('dream.cancel', args.slice(1), io, cancelDream);
   throw new UsageError(`Unknown dream command: ${subcommand}`);
 }
 
@@ -68,6 +76,108 @@ async function previewDream(args, io, context) {
   if (wait) result = await waitForDream(context, result?.run?.run_id ?? result?.run?.id, args, null, waitTimeout, teamId);
   result = { ...result, applyAvailable, applyUnavailableReason };
   return { data: result };
+}
+
+async function listDream(args, io, context) {
+  assertKnownOptions(args, ['--limit', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  if (positional(args)) throw new UsageError('dream list does not accept positional arguments.');
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['limit', 'team_id']);
+  rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--team', 'team_id']], args);
+  const rawLimit = optionValue(args, '--limit') ?? input?.limit;
+  const limit = rawLimit === undefined ? undefined : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
+  return await context.client.request({
+    method: 'GET',
+    path: '/api/v1/me/dream/runs',
+    query: compact({ team_id: teamId, limit }),
+    retry: 'bounded'
+  });
+}
+
+async function digestDream(args, io, context) {
+  assertKnownOptions(args, ['--kind', '--limit', '--offset', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['run_id', 'kind', 'limit', 'offset', 'team_id']);
+  rejectInputFlagConflicts(input, [['--kind', 'kind'], ['--limit', 'limit'], ['--offset', 'offset'], ['--team', 'team_id']], args);
+  const positionalRunId = positional(args);
+  if (positionalRunId && input?.run_id !== undefined) throw new UsageError('Dream run ID cannot be supplied both positionally and in --input.');
+  const runId = positionalRunId ?? input?.run_id;
+  if (!runId) throw new UsageError('dream digest requires a run ID.');
+  const rawKind = optionValue(args, '--kind') ?? input?.kind ?? null;
+  const rawLimit = optionValue(args, '--limit') ?? input?.limit ?? null;
+  const rawOffset = optionValue(args, '--offset') ?? input?.offset ?? null;
+  const hasExplicitPagination = rawLimit !== null || rawOffset !== null;
+  const kind = rawKind ?? 'digest';
+  const limit = rawLimit === null
+    ? (kind === 'digest' && !hasExplicitPagination ? 1 : undefined)
+    : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
+  const offset = rawOffset === null ? undefined : parseIntegerInRange(rawOffset, '--offset', { min: 0, max: 1_000_000 });
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
+  const response = await context.client.request({
+    method: 'GET',
+    path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}/outcomes`,
+    query: compact({ team_id: teamId, limit, offset, kind }),
+    retry: 'bounded'
+  });
+  const payload = response.data && typeof response.data === 'object' && !Array.isArray(response.data)
+    ? response.data
+    : { items: Array.isArray(response.data) ? response.data : [] };
+  const items = Array.isArray(payload.items)
+    ? payload.items
+    : Array.isArray(payload.outcomes) ? payload.outcomes : [];
+  if (kind === 'digest' && Array.isArray(payload.items) && items.length > 0 && (items[0]?.kind !== 'digest' || !items[0]?.digest_summary)) {
+    throw new ServiceClientError('Invalid Dream digest response from server.', {
+      code: 'INVALID_RESPONSE',
+      httpStatus: response.status,
+      data: payload
+    });
+  }
+  const digest = kind === 'digest' ? (items[0] ?? null) : (payload.digest ?? null);
+  return {
+    data: {
+      ...payload,
+      run_id: payload.run_id ?? runId,
+      ...(kind === 'digest' ? { digest } : {})
+    }
+  };
+}
+
+async function feedDream(args, io, context) {
+  assertKnownOptions(args, ['--limit', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  if (positional(args)) throw new UsageError('dream feed does not accept positional arguments.');
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['limit', 'team_id']);
+  rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--team', 'team_id']], args);
+  const rawLimit = optionValue(args, '--limit') ?? input?.limit;
+  const limit = rawLimit === undefined ? undefined : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
+  return await context.client.request({
+    method: 'GET',
+    path: '/api/v1/me/dream/feed',
+    query: compact({ team_id: teamId, limit }),
+    retry: 'bounded'
+  });
+}
+
+async function cancelDream(args, io, context) {
+  assertKnownOptions(args, ['--yes', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['run_id', 'team_id']);
+  rejectInputFlagConflicts(input, [['--team', 'team_id']], args);
+  const positionalRunId = positional(args);
+  if (positionalRunId && input?.run_id !== undefined) throw new UsageError('Dream run ID cannot be supplied both positionally and in --input.');
+  const runId = positionalRunId ?? input?.run_id;
+  if (!runId) throw new UsageError('dream cancel requires a run ID.');
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
+  await confirmRemoteAction(args, io, `Cancel Dream run ${runId}?`);
+  return await context.client.request({
+    method: 'POST',
+    path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}/cancel`,
+    query: compact({ team_id: teamId }),
+    body: {},
+    sideEffect: true
+  });
 }
 
 async function showDream(args, io, context) {
@@ -165,7 +275,7 @@ async function run(command, args, io, handler, preflight = null) {
 }
 
 function positional(args) {
-  const optionsWithValue = new Set(['--input', '--window-days', '--idempotency-key', '--wait-timeout', '--team', '--from', '--item', '--receipt-out', '--timeout-ms', '--deadline', '--base-url', '--url']);
+  const optionsWithValue = new Set(['--input', '--window-days', '--idempotency-key', '--wait-timeout', '--team', '--from', '--item', '--receipt-out', '--kind', '--limit', '--offset', '--timeout-ms', '--deadline', '--base-url', '--url']);
   const values = [];
   let endOfOptions = false;
   for (let index = 0; index < args.length; index += 1) {

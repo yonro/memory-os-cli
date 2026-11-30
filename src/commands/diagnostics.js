@@ -172,7 +172,7 @@ async function serviceDoctor(args, io) {
         checks.push({ name, readable: false, code: error.code, httpStatus: error.httpStatus, nextAction: error.nextAction, exitCode: errorToExitCode(error) });
       }
     }
-    const report = { baseUrl: context.baseUrl, requestedServices: [...requested], checks, writeReadiness: 'unknown (not tested)', cloudSkillWriteContract: 'unknown (MOS-01 deployment not verified)', notes: ['Read-only checks do not prove write permission, queue health, sandbox readiness, or production availability.'] };
+    const report = { baseUrl: context.baseUrl, requestedServices: [...requested], checks, writeReadiness: 'unknown (not tested)', cloudSkillWriteContract: 'available (MOS-01)', notes: ['Read-only checks do not prove write permission, queue health, sandbox readiness, or production availability.'] };
     const failed = checks.find((check) => !check.readable);
     if (failed) throw new ServiceClientError('One or more service read checks failed.', { code: failed.code, httpStatus: failed.httpStatus, data: report, nextAction: failed.nextAction });
     if (hasFlag(args, '--json')) writeSuccess(io, 'doctor.services', report);
@@ -254,7 +254,7 @@ export function writeStatusHelp(io) {
 function isClientMcpConfigured(client, text) {
   const kind = client.mcp?.configKind ?? 'json';
   const names = knownMcpServerNames();
-  if (kind === 'json') {
+  if (kind === 'json' || kind === 'local-proxy') {
     try {
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed === 'object') {

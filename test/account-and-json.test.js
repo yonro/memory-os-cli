@@ -338,3 +338,120 @@ test('failure under --json outputs structured failure envelope and non-zero exit
   assert.equal(parsed.error.code, 'INPUT_ERROR');
   assert.match(parsed.error.message, /Unknown command: nonexistent-command-xyz/);
 });
+
+test('device login start sends client_version and surface and poll surfaces capacity error_description', async () => {
+  const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-device-capacity-'));
+  const calls = [];
+  const res = await invoke(['login', '--base-url', 'https://api.example.test', '--allow-plaintext', '--no-open', '--json'], {
+    env: {
+      HOME: tempHome,
+      XMEMO_CONFIG_HOME: path.join(tempHome, '.config', 'xmemo')
+    },
+    fetch: async (url, init) => {
+      const parsedUrl = new URL(url);
+      const body = JSON.parse(init.body);
+      calls.push({ pathname: parsedUrl.pathname, body });
+      if (parsedUrl.pathname === '/api/v1/auth/device/start') {
+        return new Response(JSON.stringify({
+          device_code: 'dev-code-1',
+          user_code: 'ABCD-1234',
+          verification_uri: 'https://api.example.test/device',
+          expires_in: 300,
+          interval: 1
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        error: 'access_denied',
+        error_description: 'Agent connection slot limit reached (3/3 active)',
+        detail: { code: 'inventory_capacity_exceeded', reason: 'quota_exhausted', retryable: false }
+      }), { status: 409, headers: { 'content-type': 'application/json' } });
+    }
+  });
+
+  assert.equal(calls[0].pathname, '/api/v1/auth/device/start');
+  assert.equal(calls[0].body.surface, 'cli');
+  assert.equal(typeof calls[0].body.client_version, 'string');
+  assert.equal(calls[0].body.client_version, calls[0].body.cli_version);
+
+  assert.equal(res.code, 2);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error.message, /Agent connection slot limit reached/);
+  assert.match(parsed.error.message, /Disconnect unused agent connections in the XMemo Console \(\/me\) or upgrade your plan/);
+});
+
+test('account status --verify surfaces connectionUsage from /v1/me/agents and tolerates 403 fallback', async () => {
+  const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-status-verify-'));
+  const env = {
+    HOME: tempHome,
+    XMEMO_CONFIG_HOME: path.join(tempHome, '.config', 'xmemo'),
+    XMEMO_KEY: 'synthetic-verify-token',
+    XMEMO_BASE_URL: 'https://api.example.test'
+  };
+
+  const verifyFetch = (agentsResponse) => async (url) => {
+    const pathname = new URL(url).pathname;
+    if (pathname === '/mcp') {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'xmemo-cli-auth-check',
+        result: { protocolVersion: '2025-03-26', serverInfo: { name: 'xmemo', version: '0.4.496' } }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (pathname === '/v1/me/agents') {
+      return agentsResponse();
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  // 1. JSON + human output with connection_usage present
+  const jsonRes = await invoke(['account', 'status', '--verify', '--json'], {
+    env,
+    fetch: verifyFetch(() => new Response(JSON.stringify({
+      agents: [],
+      connection_usage: {
+        used: 3,
+        limit: 3,
+        at_limit: true,
+        over_limit: false,
+        breakdown: 'complete',
+        categories: { mcp_oauth: 2, cli: 1 },
+        refresh_held: 0,
+        unlisted: 0
+      }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+  });
+  assert.equal(jsonRes.code, 0);
+  const report = JSON.parse(jsonRes.stdout);
+  assert.equal(report.verification.ok, true);
+  assert.deepEqual(report.connectionUsage, {
+    used: 3,
+    limit: 3,
+    atLimit: true,
+    overLimit: false,
+    breakdown: 'complete',
+    categories: { mcp_oauth: 2, cli: 1 },
+    refreshHeld: 0,
+    unlisted: 0
+  });
+
+  const humanRes = await invoke(['auth', 'status', '--verify'], {
+    env,
+    fetch: verifyFetch(() => new Response(JSON.stringify({
+      agents: [],
+      connection_usage: { used: 3, limit: 3, at_limit: true, over_limit: false, breakdown: 'complete' }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+  });
+  assert.equal(humanRes.code, 0);
+  assert.match(humanRes.stdout, /Agent connections: 3\/3 \(at limit\)/);
+
+  // 2. Best-effort fallback when token lacks /v1/me/agents permission (403)
+  const restrictedRes = await invoke(['account', 'status', '--verify', '--json'], {
+    env,
+    fetch: verifyFetch(() => new Response(JSON.stringify({ detail: 'forbidden' }), { status: 403 }))
+  });
+  assert.equal(restrictedRes.code, 0);
+  const restrictedReport = JSON.parse(restrictedRes.stdout);
+  assert.equal(restrictedReport.verification.ok, true);
+  assert.equal(restrictedReport.connectionUsage, null);
+});

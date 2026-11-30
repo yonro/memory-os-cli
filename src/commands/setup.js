@@ -83,9 +83,13 @@ export async function setupCommand(args, io) {
   const auth = optionValue(optionArgs, '--auth');
   if (auth) {
     const authClient = clientId ? getClient(clientId) : null;
-    if (!authClient?.mcp || authClient.mcp.authentication !== 'oauth' || !['oauth', 'key'].includes(auth)) {
-      const oauthClient = CLIENT_REGISTRY.find((c) => c.mcp?.authentication === 'oauth');
-      throw new UsageError(`--auth oauth|key requires setup ${oauthClient?.id}.`);
+    const supportedModes = authClient?.mcp?.supportsAuthMode;
+    if (!Array.isArray(supportedModes) || !supportedModes.includes(auth)) {
+      const supportedSummary = CLIENT_REGISTRY
+        .filter((c) => Array.isArray(c.mcp?.supportsAuthMode))
+        .map((c) => `${c.setupAlias ?? c.id} (${c.mcp.supportsAuthMode.join('|')})`)
+        .join(', ');
+      throw new UsageError(`--auth ${auth} is not supported${authClient ? ` for ${authClient.label} (expected ${Array.isArray(supportedModes) ? supportedModes.join('|') : 'none'})` : ''}. Supported --auth modes: ${supportedSummary}.`);
     }
   }
   const dryRun = hasFlag(optionArgs, '--dry-run') || hasFlag(optionArgs, '--preview');
@@ -179,7 +183,7 @@ export async function setupCommand(args, io) {
       const identity = (writeConfig || !dryRun) ? await agentIdentity(clientId, io.env) : envReferenceIdentity(clientId);
       if (client.mcp?.configKind === 'local-proxy') {
         const proxyPort = parsePositiveInteger(optionValue(optionArgs, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
-        setupPlan.selectedClient = copilotSetupPlan(setupPlan.mcpUrl, proxyPort, io.env);
+        setupPlan.selectedClient = copilotSetupPlan(setupPlan.mcpUrl, proxyPort, io.env, { auth });
       } else {
         setupPlan.selectedClient = clientSetupPlan(clientId, client, setupPlan.mcpUrl, io.env, identity, { auth });
       }
@@ -190,9 +194,10 @@ export async function setupCommand(args, io) {
       const existingConfig = await readTextIfExists(configPath);
       if (existingConfig && existingConfig.trim().length > 0) {
         if (client.mcp?.configKind === 'local-proxy') {
+          const expectedUrl = setupPlan.selectedClient.proxyUrl ?? setupPlan.selectedClient.mcpUrl;
           try {
             const parsed = JSON.parse(existingConfig);
-            if (parsed.mcpServers?.[MCP_SERVER_NAME]?.url === setupPlan.selectedClient.proxyUrl) {
+            if (parsed.mcpServers?.[MCP_SERVER_NAME]?.type === 'http' && parsed.mcpServers?.[MCP_SERVER_NAME]?.url === expectedUrl) {
               mcpStatus = 'unchanged';
             } else {
               mcpStatus = 'will_update';
@@ -359,7 +364,8 @@ export async function setupCommand(args, io) {
 
       // Apply changes
       if (client.mcp?.configKind === 'local-proxy') {
-        await mergeCopilotMcpConfig(setupPlan.selectedClient.configPath, setupPlan.selectedClient.proxyUrl, force);
+        const targetCopilotUrl = setupPlan.selectedClient.proxyUrl ?? setupPlan.selectedClient.mcpUrl;
+        await mergeCopilotMcpConfig(setupPlan.selectedClient.configPath, targetCopilotUrl, force);
         setupPlan.selectedClient.written = true;
       } else {
         await client.writeConfig(setupPlan.selectedClient.configPath, setupPlan.mcpUrl, identity, { force, auth });

@@ -77,3 +77,10 @@ export function copilotLocalProxyServerConfig(proxyUrl) {
   };
 }
 
+export function copilotDirectOAuthServerConfig(mcpUrl) {
+  return {
+    type: 'http',
+    url: mcpUrl
+  };
+}
+

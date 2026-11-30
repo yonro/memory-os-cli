@@ -1,32 +1,44 @@
 import http from 'node:http';
 
-import { optionValue, parsePositiveInteger } from '../../core/args.js';
+import { hasFlag, optionValue, parsePositiveInteger } from '../../core/args.js';
 import {
   AGENT_ID_HEADER,
   AGENT_INSTANCE_HEADER,
   CLI_VERSION,
   COMMAND_NAME,
-  DEFAULT_SERVICE_URL,
   DEFAULT_PROXY_HOST,
   DEFAULT_PROXY_PORT,
   PRODUCT_NAME,
   TOKEN_ENV_VAR
 } from '../../core/constants.js';
-import { credentialsPath, resolveCredentialToken, validateToken } from '../../network/auth.js';
-import { endpointUrl, normalizeBaseUrl } from '../../network/http.js';
+import { assertServiceOrigin } from '../../api/client.js';
+import { assertCredentialOrigin } from '../../api/service-context.js';
+import { credentialsPath, readStoredCredential, resolveCredentialToken, resolveEnvironmentToken, validateToken } from '../../network/auth.js';
+import { baseUrlOption } from '../../network/base-url.js';
+import { endpointUrl } from '../../network/http.js';
 import { UsageError } from '../../core/errors.js';
 import { writeLine } from '../../core/io.js';
 import { closeServer, readAll, waitForShutdown } from '../../core/runtime.js';
 
 export async function mcpProxyCommand(args, io, { agentIdentity }) {
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
   const mcpUrl = endpointUrl(baseUrl, '/mcp');
   const host = optionValue(args, '--host') ?? DEFAULT_PROXY_HOST;
   const port = parsePositiveInteger(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
-  const token = await resolveCredentialToken(io.env);
+  const environmentToken = resolveEnvironmentToken(io.env);
+  const credential = environmentToken ? null : await readStoredCredential(io.env);
+  const token = environmentToken ?? credential?.token ?? await resolveCredentialToken(io.env);
   if (!token) {
     throw new UsageError(`No token found. Run \`${COMMAND_NAME} login\` or \`${COMMAND_NAME} token add --from-stdin --allow-plaintext\` first.`);
   }
+  assertCredentialOrigin({
+    baseUrl,
+    token,
+    tokenSource: environmentToken ? 'environment' : 'credential-file',
+    credential,
+    env: io.env,
+    allowLegacyCredential: hasFlag(args, '--allow-legacy-credential')
+  });
   validateToken(token);
   const identity = await agentIdentity('copilot-cli', io.env);
 
@@ -98,14 +110,4 @@ async function handleMcpProxyRequest({ request, response, mcpUrl, token, identit
   }
   const buffer = Buffer.from(await upstream.arrayBuffer());
   response.end(buffer);
-}
-
-function baseUrlOption(args, env) {
-  return optionValue(args, '--url')
-    ?? optionValue(args, '--base-url')
-    ?? env.XMEMO_URL
-    ?? env.XMEMO_BASE_URL
-    ?? env.MEMORY_OS_URL
-    ?? env.MEMORY_OS_BASE_URL
-    ?? DEFAULT_SERVICE_URL;
 }

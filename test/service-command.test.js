@@ -13,7 +13,12 @@ class Stream {
 
 function makeIo(fetch, env = {}) {
   return {
-    env: { XMEMO_KEY: 'synthetic-token-value', XMEMO_BASE_URL: 'https://api.example.test', ...env },
+    env: {
+      XMEMO_CONFIG_HOME: path.join(os.tmpdir(), 'xmemo-cli-test-isolated-config-home'),
+      XMEMO_KEY: 'synthetic-token-value',
+      XMEMO_BASE_URL: 'https://api.example.test',
+      ...env
+    },
     fetch,
     stdout: new Stream(),
     stderr: new Stream(),
@@ -288,7 +293,7 @@ test('CLI-08 Cloud Skill run requires an explicit reviewed script when multiple 
   assert.equal(JSON.parse(selectedRequests.find(({ url }) => new URL(url).pathname.endsWith('/execute')).init.body).script_path, 'scripts/two.py');
 });
 
-test('CLI-08 Cloud Skill add probes only the create-only contract and never falls back', async () => {
+test('CLI-08 Cloud Skill add executes MOS-01 create contract and never falls back on 404', async () => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-cli-skill-create-'));
   const skillPath = path.join(tempDir, 'SKILL.md');
   await fs.writeFile(skillPath, '# Synthetic skill\n');
@@ -299,11 +304,111 @@ test('CLI-08 Cloud Skill add probes only the create-only contract and never fall
   });
   const code = await run(['cloud-skill', 'add', '--file', skillPath, '--json'], io);
   const envelope = JSON.parse(io.stdout.value);
-  assert.equal(code, 7);
+  assert.equal(code, 5);
   assert.equal(calls.length, 1);
   assert.equal(new URL(calls[0].url).pathname, '/v1/skills/create');
-  assert.equal(envelope.error.code, 'SERVER_CONTRACT_REQUIRED');
-  assert.match(envelope.error.nextAction, /will not fall back/i);
+  assert.equal(envelope.error.code, 'NOT_FOUND');
+
+  let createReq;
+  const createIo = makeIo(async (url, init) => {
+    createReq = { url, init };
+    return new Response(JSON.stringify({ skill_id: 'skill-new', revision_id: 'rev-1', status: 'draft' }), { status: 201 });
+  });
+  const okCode = await run(['cloud-skill', 'add', '--file', skillPath, '--name', 'My Skill', '--slug', 'my-skill', '--team', 'team-1', '--json'], createIo);
+  assert.equal(okCode, 0);
+  assert.equal(new URL(createReq.url).pathname, '/v1/skills/create');
+  const createBody = JSON.parse(createReq.init.body);
+  assert.equal(createBody.markdown_content, '# Synthetic skill\n');
+  assert.equal(createBody.name, 'My Skill');
+  assert.equal(createBody.slug, 'my-skill');
+  assert.equal(createBody.publish, false);
+  assert.equal(createBody.team_id, 'team-1');
+});
+
+test('CLI-08 Cloud Skill render supports direct skill ID and --slug lookup', async () => {
+  const calls = [];
+  const io = makeIo(async (url, init) => {
+    calls.push({ url, init });
+    const parsed = new URL(url);
+    if (parsed.pathname === '/v1/skills') {
+      return new Response(JSON.stringify([{ skill_id: 'skill-42', slug: 'deploy-helper' }]), { status: 200 });
+    }
+    return new Response(JSON.stringify({ skill_id: 'skill-42', revision_id: 'rev-9', format: 'markdown', content: '# Deploy Helper\n' }), { status: 200 });
+  });
+  const code = await run(['cloud-skill', 'render', '--slug', 'deploy-helper', '--format', 'markdown', '--revision', 'rev-9', '--team', 'team-1', '--json'], io);
+  assert.equal(code, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(new URL(calls[0].url).pathname, '/v1/skills');
+  assert.equal(new URL(calls[1].url).pathname, '/v1/skills/skill-42/render');
+  assert.equal(new URL(calls[1].url).searchParams.get('format'), 'markdown');
+  assert.equal(new URL(calls[1].url).searchParams.get('revision'), 'rev-9');
+  assert.equal(new URL(calls[1].url).searchParams.get('team_id'), 'team-1');
+  const envelope = JSON.parse(io.stdout.value);
+  assert.equal(envelope.command, 'cloud-skill.render');
+  assert.equal(envelope.data.content, '# Deploy Helper\n');
+});
+
+test('CLI-08 doctor --services reports MOS-01 cloudSkillWriteContract available', async () => {
+  const io = makeIo(async () => new Response(JSON.stringify([{ skill_id: 'skill-1' }]), { status: 200 }));
+  const code = await run(['doctor', '--services', 'cloud-skill', '--json'], io);
+  assert.equal(code, 0);
+  const envelope = JSON.parse(io.stdout.value);
+  assert.equal(envelope.data.cloudSkillWriteContract, 'available (MOS-01)');
+});
+
+test('CLI-06 Dream list, digest, feed, and cancel subcommands align with v0.4.496 routes', async () => {
+  const calls = [];
+  const io = makeIo(async (url, init) => {
+    calls.push({ url: new URL(url), method: init.method });
+    const pathname = new URL(url).pathname;
+    if (pathname === '/api/v1/me/dream/runs') {
+      return new Response(JSON.stringify({ runs: [{ id: 'run-1', status: 'running' }] }), { status: 200 });
+    }
+    if (pathname === '/api/v1/me/dream/runs/run-1/outcomes') {
+      return new Response(JSON.stringify({ outcomes: [{ id: 'out-1', kind: 'digest', title: 'Morning Digest', summary: '3 consolidated memories' }], total: 1 }), { status: 200 });
+    }
+    if (pathname === '/api/v1/me/dream/feed') {
+      return new Response(JSON.stringify({ items: [{ id: 'feed-1', title: 'Feed entry' }] }), { status: 200 });
+    }
+    if (pathname === '/api/v1/me/dream/runs/run-1/cancel') {
+      return new Response(JSON.stringify({ run: { id: 'run-1', status: 'cancelled' } }), { status: 200 });
+    }
+    throw new Error(`Unexpected path: ${pathname}`);
+  });
+
+  assert.equal(await run(['dream', 'list', '--limit', '5', '--team', 'team-9', '--json'], io), 0);
+  assert.equal(calls[0].url.pathname, '/api/v1/me/dream/runs');
+  assert.equal(calls[0].url.searchParams.get('limit'), '5');
+  assert.equal(calls[0].url.searchParams.get('team_id'), 'team-9');
+
+  io.stdout.value = '';
+  assert.equal(await run(['dream', 'digest', 'run-1', '--json'], io), 0);
+  assert.equal(calls[1].url.pathname, '/api/v1/me/dream/runs/run-1/outcomes');
+  assert.equal(calls[1].url.searchParams.get('kind'), 'digest');
+  assert.equal(calls[1].url.searchParams.get('limit'), '1');
+
+  io.stdout.value = '';
+  assert.equal(await run(['dream', 'digest', 'run-1', '--kind', 'insight', '--offset', '2', '--limit', '10', '--json'], io), 0);
+  assert.equal(calls[2].url.searchParams.get('kind'), 'insight');
+  assert.equal(calls[2].url.searchParams.get('offset'), '2');
+  assert.equal(calls[2].url.searchParams.get('limit'), '10');
+
+  io.stdout.value = '';
+  assert.equal(await run(['dream', 'feed', '--limit', '3', '--json'], io), 0);
+  assert.equal(calls[3].url.pathname, '/api/v1/me/dream/feed');
+  assert.equal(calls[3].url.searchParams.get('limit'), '3');
+
+  io.stdout.value = '';
+  const beforeCancelCount = calls.length;
+  assert.equal(await run(['dream', 'cancel', 'run-1', '--json'], io), 10);
+  assert.equal(calls.length, beforeCancelCount);
+  assert.equal(JSON.parse(io.stdout.value).error.code, 'CONFIRMATION_REQUIRED');
+
+  io.stdout.value = '';
+  assert.equal(await run(['dream', 'cancel', 'run-1', '--team', 'team-9', '--yes', '--json'], io), 0);
+  assert.equal(calls[4].method, 'POST');
+  assert.equal(calls[4].url.pathname, '/api/v1/me/dream/runs/run-1/cancel');
+  assert.equal(calls[4].url.searchParams.get('team_id'), 'team-9');
 });
 
 test('CLI-08 Cloud Skill update sends reviewed CAS revision and preserves omitted files by contract', async () => {

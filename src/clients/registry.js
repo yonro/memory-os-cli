@@ -892,7 +892,8 @@ export const CLIENT_REGISTRY = [
       removeConfig: async (configPath, options = {}) => {
         return await removeCopilotMcpConfig(configPath, options);
       },
-      authentication: 'local-proxy'
+      authentication: 'local-proxy',
+      supportsAuthMode: ['local-proxy', 'oauth']
     },
     profile: null,
     skillDir: null,

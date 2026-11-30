@@ -175,7 +175,7 @@ All client configurations, recipes, and capabilities are declared centrally in `
 | --- | --- | --- |
 | **Codex** | `xmemo setup codex` | Hosted MCP + behavior profile |
 | **Cursor** | `xmemo setup cursor` | Hosted MCP + Bearer Token + behavior profile |
-| **Copilot CLI** | `xmemo setup copilot` | Local authenticated proxy |
+| **Copilot CLI** | `xmemo setup copilot` | Local authenticated proxy (or `--auth oauth` hosted MCP) |
 | **Gemini CLI** | `xmemo setup gemini` | Hosted MCP + OAuth |
 | **Antigravity** | `xmemo setup antigravity` | Hosted MCP + OAuth |
 | **OpenClaw** | `xmemo setup openclaw` | Native memory plugin + Skill |
@@ -616,30 +616,36 @@ xmemo knowledge read <item-id> --json > knowledge-view.json
 xmemo knowledge update <item-id> --text "Updated" --from knowledge-view.json --publish --yes --json
 
 xmemo dream preview --wait --json
+xmemo dream list --json
 xmemo dream show <run-id> --json > dream-view.json
+xmemo dream digest <run-id> --json
+xmemo dream feed --json
 xmemo dream apply <run-id> --item <candidate-id> --from dream-view.json --yes --json
+xmemo dream cancel <run-id> --yes --json
 
 xmemo cloud-skill list --json
 xmemo cloud-skill add --file ./SKILL.md --json
 xmemo cloud-skill show <skill-id> --json > skill-view.json
+xmemo cloud-skill render <skill-id> --json
 xmemo cloud-skill update <skill-id> --from skill-view.json --file ./SKILL.md --json
 xmemo cloud-skill run <skill-id> --input ./args.json --from skill-view.json --yes --json
 ```
 
 All direct service commands support a single machine-readable JSON envelope.
-Knowledge update, Dream apply, and Cloud Skill run use the `readReceipt` from a
-saved read/show result so the CLI never silently substitutes a newer revision.
+Knowledge update, Dream apply, and Cloud Skill update/run use the `readReceipt`
+from a saved read/show result so the CLI never silently substitutes a newer
+revision.
 Set `XMEMO_KNOWLEDGE_BASE_ID` for a non-interactive default knowledge base.
 For a long knowledge item, continue the same fixed revision with
 `xmemo knowledge read <item-id> --from knowledge-view.json --offset <n>`.
 Run `xmemo doctor --services --json` for read-only Knowledge, Dream, and Cloud
 Skill diagnostics; it deliberately does not claim write or production readiness.
 
-Cloud Skill add/update already target the safe create-only and content-CAS
-contracts. They fail with `SERVER_CONTRACT_REQUIRED` on older services and do
-not fall back to legacy upsert routes. Binary Knowledge item updates similarly
-require a new version of the same server Document; use `--document` and
-`--document-version` after that version has been uploaded.
+Cloud Skill add/update use the MOS-01 create-only (`/v1/skills/create`) and
+content-CAS (`/v1/skills/{skill_id}/content`) contracts and never fall back to
+legacy upsert routes. Binary Knowledge item updates similarly require a new
+version of the same server Document; use `--document` and `--document-version`
+after that version has been uploaded.
 
 The normal login scopes remain unchanged. Request additional service scopes
 explicitly when needed, for example:
@@ -766,14 +772,18 @@ provider, and synchronizes the user-scoped XMemo credential with Hermes.
 <summary><strong>Copilot CLI</strong></summary>
 
 ```bash
+# Direct Streamable HTTP with native MCP OAuth (zero local proxy)
+xmemo setup copilot --auth oauth
+
+# Or default local authenticated proxy mode
 xmemo login
 xmemo setup copilot
 xmemo mcp proxy
 ```
 
-Copilot CLI receives a local proxy entry. The proxy reads the credential from
-user-scoped storage, adds identity metadata, and forwards requests to hosted
-MCP without writing secrets into Copilot configuration.
+Pass `--auth oauth` to write a direct Streamable HTTP MCP entry (Copilot CLI
+completes OAuth on first use with zero embedded secrets), or use the default
+local proxy mode to forward stored credentials and identity metadata.
 
 </details>
 
