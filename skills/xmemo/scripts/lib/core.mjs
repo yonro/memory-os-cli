@@ -1,5 +1,37 @@
 import path from 'node:path';
 import os from 'node:os';
+import {
+  CONSOLE_ACCOUNT_URL,
+  COMMERCIAL_PLAN_ENTITLEMENT_CODES,
+  COMMERCIAL_CAPACITY_CODES,
+  COMMERCIAL_QUOTA_CODES,
+  COMMERCIAL_TRANSIENT_409_CODES,
+  COMMERCIAL_TRANSIENT_RATE_CODES,
+  KNOWN_REFUSAL_CODES,
+  commercialRefusalDefaultMessage,
+  isCommercialPlanRefusal,
+  isCommercialCapacityRefusal,
+  isCommercialQuotaRefusal,
+  isTransientCommercialRefusal,
+} from './refusal-codes.mjs';
+import {
+  REST_COMMANDS,
+  COMMAND_FLAGS,
+  AUTH_FLAGS,
+} from './command-flags.mjs';
+
+export {
+  CONSOLE_ACCOUNT_URL,
+  KNOWN_REFUSAL_CODES,
+  commercialRefusalDefaultMessage,
+  isCommercialPlanRefusal,
+  isCommercialCapacityRefusal,
+  isCommercialQuotaRefusal,
+  isTransientCommercialRefusal,
+  REST_COMMANDS,
+  COMMAND_FLAGS,
+  AUTH_FLAGS,
+};
 
 export const credentialsPath = path.join(os.homedir(), '.xmemo', 'skill-credentials.json');
 export const registrationPath = path.join(os.homedir(), '.xmemo', 'skill-registration.json');
@@ -25,6 +57,7 @@ export const REST_ROUTES = Object.freeze({
   authTemporaryRegister: '/v1/agents/temporary-register',
   authTokenRevokeSelf: '/v1/auth/token/revoke-self',
   authTokenValidate: '/v1/auth/token/validate',
+  meAgents: '/v1/me/agents',
   agentStatus: '/v1/agents/status',
   agentBindConfirm: '/v1/agents/bind/confirm-current-user',
   agentBindDeny: '/v1/agents/bind/deny-current-user',
@@ -32,7 +65,10 @@ export const REST_ROUTES = Object.freeze({
   skillDetail: (id) => `/v1/skills/${encodeURIComponent(id)}`,
   skillComponents: (id) => `/v1/skills/${encodeURIComponent(id)}/components`,
   skillRender: (id) => `/v1/skills/${encodeURIComponent(id)}/render`,
+  dreamRuns: '/v1/me/dream/runs',
+  dreamFeed: '/v1/me/dream/feed',
   dreamRunOutcomes: (runId) => `/v1/me/dream/runs/${encodeURIComponent(runId)}/outcomes`,
+  knowledgeSearch: '/v1/knowledge/search',
   // Local Muse vault Unix-socket endpoint (not a remote egress route)
   credentialsSurrogate: '/v1/credentials/surrogate',
   agentDiscovery: '/.well-known/agent-discovery.json',
@@ -76,10 +112,19 @@ export function exitCodeForErrorCode(code) {
   if (['unauthorized', 'forbidden', 'tenant_forbidden', 'auth_error', 'invalid_token', 'token_expired', 'authentication_required', 'missing_credentials'].includes(normalized)) {
     return EXIT_CODE.AUTH_ERROR;
   }
-  if (['server_error', 'internal_error', 'timeout', 'bad_gateway', 'service_unavailable', 'econnrefused', 'enotfound', 'ehostunreach', 'econnreset', 'etimedout', 'esockettimedout'].includes(normalized)) {
+  if (
+    ['server_error', 'internal_error', 'timeout', 'bad_gateway', 'service_unavailable', 'econnrefused', 'enotfound', 'ehostunreach', 'econnreset', 'etimedout', 'esockettimedout'].includes(normalized)
+    || COMMERCIAL_TRANSIENT_409_CODES.has(normalized)
+    || COMMERCIAL_TRANSIENT_RATE_CODES.has(normalized)
+  ) {
     return EXIT_CODE.SERVER_ERROR;
   }
-  if (['bad_request', 'invalid_argument', 'not_found', 'rate_limited', 'rate_limit_exceeded', 'precondition_required'].includes(normalized)) {
+  if (
+    ['bad_request', 'invalid_argument', 'not_found', 'rate_limited', 'rate_limit_exceeded', 'quota_exceeded', 'precondition_required'].includes(normalized)
+    || COMMERCIAL_PLAN_ENTITLEMENT_CODES.has(normalized)
+    || COMMERCIAL_CAPACITY_CODES.has(normalized)
+    || COMMERCIAL_QUOTA_CODES.has(normalized)
+  ) {
     return EXIT_CODE.USER_ERROR;
   }
   if (/^http 40[13](?!\d)/.test(normalized)) {
@@ -136,66 +181,6 @@ export function exitCodeForError(err) {
   }
   return EXIT_CODE.USER_ERROR;
 }
-
-export const REST_COMMANDS = new Set([
-  'read', 'relationships', 'restore', 'update', 'forget',
-  'ledger-list', 'ledger-summary',
-  'overview', 'activity', 'stats', 'dream-digest',
-  'remember', 'recall', 'search', 'save-state', 'restore-state', 'state-save', 'state-restore',
-  'restart-snapshot', 'restart-restore', 'recall-context',
-  'todo-add', 'todo-list', 'todo-done', 'expense-add', 'expense-delete', 'ledger-delete', 'doctor',
-  'version', 'upgrade',
-  'cloud-skill-list', 'cloud-skill-show', 'cloud-skill-render', 'cloud-skill',
-]);
-
-export const COMMAND_FLAGS = {
-  upgrade: new Set(),
-  version: new Set(['check']),
-  login: new Set(),
-  register: new Set(['reason']),
-  logout: new Set(),
-  profile: new Set(['status', 'if-unset', 'if_unset']),
-  doctor: new Set(),
-  'cloud-skill-list': new Set(['team', 'team-id', 'team_id']),
-  'cloud-skill-show': new Set(['id', 'slug', 'team', 'team-id', 'team_id']),
-  'cloud-skill-render': new Set(['id', 'slug', 'team', 'team-id', 'team_id']),
-  'cloud-skill': new Set(['id', 'slug', 'team', 'team-id', 'team_id']),
-  read: new Set(['id', 'offset', 'limit', 'bucket', 'scope']),
-  relationships: new Set(['id', 'limit', 'cursor']),
-  restore: new Set(['id', 'reason', 'confirm']),
-  update: new Set(['id', 'content', 'path', 'metadata', 'bucket', 'scope']),
-  forget: new Set(['id', 'reason', 'confirm']),
-  'ledger-list': new Set(['limit', 'offset', 'currency', 'from', 'to', 'category', 'min-amount', 'max-amount', 'type', 'month']),
-  'ledger-summary': new Set(['months', 'currency', 'type']),
-  overview: new Set(),
-  activity: new Set(['limit']),
-  'dream-digest': new Set(['id']),
-  stats: new Set(['scope', 'path', 'bucket', 'memory-type', 'memory_type', 'status', 'source', 'since', 'until', 'group-by', 'group_by', 'top-n', 'top_n', 'team-id', 'team_id']),
-  remember: new Set(['content', 'file', 'path', 'metadata', 'logic_path', 'bucket', 'scope', 'team_id']),
-  recall: new Set(['query', 'limit', 'threshold', 'path', 'bucket', 'scope', 'team_id', 'memory_type', 'explain', 'prefer_working', 'since', 'until', 'time_order', 'owner_timezone', 'reference_time', 'temporal_axis_mode', 'query_mode', 'expand-documents', 'expand_documents']),
-  search: new Set(['query', 'limit', 'threshold', 'path', 'bucket', 'scope', 'team_id', 'memory_type', 'explain', 'prefer_working', 'since', 'until', 'time_order', 'owner_timezone', 'reference_time', 'temporal_axis_mode', 'query_mode', 'expand-documents', 'expand_documents']),
-  'save-state': new Set(['key', 'state_key', 'content', 'current_task', 'next_action', 'blocked_reason', 'ttl_seconds', 'bucket', 'scope']),
-  'state-save': new Set(['key', 'state_key', 'content', 'current_task', 'next_action', 'blocked_reason', 'ttl_seconds', 'bucket', 'scope']),
-  'restore-state': new Set(['key', 'state_key', 'bucket', 'scope']),
-  'state-restore': new Set(['key', 'state_key', 'bucket', 'scope']),
-  'restart-snapshot': new Set(['session_id', 'state_key', 'timeline_limit', 'reminder_limit', 'decision_limit', 'metadata', 'bucket', 'scope', 'path', 'ttl_seconds']),
-  'restart-restore': new Set(['snapshot_id', 'source_session_id', 'target_session_id', 'state_key', 'restore_state', 'record_restore_event', 'ttl_seconds', 'bucket', 'scope']),
-  'recall-context': new Set(['query', 'path', 'bucket', 'scope', 'team_id', 'memory_type', 'status', 'threshold', 'max_items', 'max_tokens', 'limit', 'prefer_working', 'include_knowledge', 'since', 'until', 'time_order', 'owner_timezone', 'reference_time', 'hypothetical_answer', 'temporal_axis_mode', 'query_mode']),
-  'todo-add': new Set(['content', 'due_at', 'bucket', 'scope', 'path']),
-  'todo-list': new Set(['bucket', 'scope', 'status']),
-  'todo-done': new Set(['id', 'todo_id', 'note']),
-  'expense-add': new Set(['item', 'amount', 'currency', 'transaction_date', 'date', 'path', 'bucket', 'scope']),
-  'expense-delete': new Set(['id', 'confirm']),
-  'ledger-delete': new Set(['id', 'confirm']),
-};
-
-export const AUTH_FLAGS = {
-  status: new Set(),
-  add: new Set(['from-stdin']),
-  'claim-status': new Set(),
-  'claim-confirm': new Set(),
-  'claim-deny': new Set(),
-};
 
 export function parsePositiveInteger(value, name, max = Number.MAX_SAFE_INTEGER) {
   if (!/^\d+$/.test(String(value ?? ''))) {

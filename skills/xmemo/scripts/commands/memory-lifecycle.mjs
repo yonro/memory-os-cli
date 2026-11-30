@@ -2,7 +2,7 @@ import { EXIT_CODE, exitCodeForHttpStatus, exitCodeForErrorCode, exitCodeForErro
 import { flushJsonAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest, parseJsonResponse, apiErrorMessage, outputRestError,
-  handleRestError, safeJson, sanitizeTerminalText, describeError,
+  handleRestError, safeJson, sanitizeTerminalText, describeError, extractRecord,
 } from '../lib/api.mjs';
 
 function failRelationshipsRequest(data, statusCode, options) {
@@ -164,6 +164,62 @@ export async function handleMemoryLifecycle(ctx) {
       process.exit(EXIT_CODE.SUCCESS);
     } catch (e) {
       console.error('Restore failed:', describeError(e));
+      process.exit(exitCodeForError(e));
+    }
+  }
+
+  if (command === 'update') {
+    const endpoint = REST_ROUTES.memory(flags.id);
+    const body = {};
+    for (const k of ['content', 'path', 'metadata', 'bucket', 'scope']) {
+      if (flags[k] !== undefined) body[k] = flags[k];
+    }
+    const rawMemoryType = flags['memory-type'] !== undefined ? flags['memory-type'] : flags.memory_type;
+    if (rawMemoryType !== undefined) {
+      body.memory_type = String(rawMemoryType).trim();
+    }
+
+    try {
+      const res = await makeHttpRequest(options.baseUrl, endpoint, 'PATCH', body, { Authorization: `Bearer ${token}` }, options.timeoutMs);
+
+      if (res.statusCode === 400) {
+        let errData = null;
+        try { errData = parseJsonResponse(res, 'Update memory request'); } catch {}
+        const code = errData?.error?.code || 'invalid_request';
+        const fallbackMsg = code === 'invalid_memory_id'
+          ? `Invalid memory ID: '${flags.id}'.`
+          : 'Invalid update request.';
+        const msg = apiErrorMessage(errData, fallbackMsg);
+        outputRestError(code, msg, options, errData, EXIT_CODE.USER_ERROR);
+      }
+
+      const data = handleRestError(res, {
+        notFoundMessage: `Memory '${flags.id}' not found.`,
+        context: 'Update memory request',
+        options,
+      });
+
+      const record = extractRecord(data);
+      const memoryId = record?.id || record?.memory_id || flags.id;
+      if (options.json) {
+        console.log(safeJson({
+          ok: true,
+          id: memoryId,
+          path: record?.path || flags.path || '',
+          ...(body.memory_type !== undefined || record?.memory_type !== undefined
+            ? { memory_type: record?.memory_type ?? body.memory_type }
+            : {}),
+          updated: true,
+          ...(typeof record === 'object' ? record : {}),
+        }));
+        process.exit(EXIT_CODE.SUCCESS);
+      }
+
+      const effectiveMemoryType = record?.memory_type || body.memory_type || '';
+      console.log(`✅ Memory updated.\nID: ${sanitizeTerminalText(memoryId)}${flags.path ? `\nPath: ${sanitizeTerminalText(flags.path)}` : ''}${body.memory_type && effectiveMemoryType ? `\nMemory Type: ${sanitizeTerminalText(effectiveMemoryType)}` : ''}`);
+      process.exit(EXIT_CODE.SUCCESS);
+    } catch (e) {
+      console.error('Update memory failed:', describeError(e));
       process.exit(exitCodeForError(e));
     }
   }

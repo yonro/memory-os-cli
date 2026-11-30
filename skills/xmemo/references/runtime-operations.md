@@ -31,10 +31,13 @@ This command matrix summarizes every command provided by the bundled Skill entry
 | `overview` | Display account-level memory count, storage, and token consumption (read-only) |
 | `activity` | Display recent personal activity and events (read-only) |
 | `stats` | Retrieve multidimensional memory statistics and breakdown counts (read-only) |
-| `dream-digest` | Review changes and open loops for an existing Dream run (read-only) |
+| `dream-list` | List Dream runs in the workspace via `GET /v1/me/dream/runs` (read-only) |
+| `dream-feed` | Read Dream feed units via `GET /v1/me/dream/feed` (read-only) |
+| `dream-digest` | Review changes and open loops for the latest succeeded or selected Dream run (read-only) |
 | `remember` | Save a durable memory from text, stdin, or file |
 | `recall` | Recall the most relevant memories matching a query |
 | `search` | Search memories by keywords |
+| `knowledge-search` / `search-knowledge` | Search accessible Knowledge bases via `POST /v1/knowledge/search` (read-only) |
 | `recall-context` | Assemble bounded read-only Memory context, optionally including Knowledge |
 | `save-state` / `state-save` | Save current task handoff state |
 | `restore-state` / `state-restore` | Restore current task handoff state |
@@ -87,9 +90,9 @@ All CLI operations conform to normalized, deterministic exit codes across all ex
 | Exit Code | Classification | Conditions & Semantics | Next Action |
 |:---:|:---|:---|:---|
 | `0` | Success | Operation succeeded, valid empty state results (e.g. zero transactions or memories found), `--help`, or `--version`. | Proceed with next task. |
-| `1` | User Error | Local argument/flag validation failure, mutually exclusive flags (e.g. `--content` with `--file`), content size limit exceeded (> 524,288 bytes), missing mandatory `--confirm`, missing or unreadable input file, or HTTP 4xx client errors (400 Bad Request, 404 Not Found, 428 Precondition Required, 429 Too Many Requests). | Check parameters, correct command arguments, or check resource ID. |
-| `2` | Auth Error | Missing credentials (unauthenticated), expired or invalid token, HTTP 401 Unauthorized, HTTP 403 Forbidden / Tenant Forbidden, `auth status --verify` failure, or `doctor` auth invalid. | Run `login --allow-plaintext` or configure `XMEMO_KEY`. |
-| `3` | Server / Network Error | HTTP 5xx server errors, connection refused (`ECONNREFUSED`), host unreachable (`ENOTFOUND`), request timeout (`ETIMEDOUT`), or response size exceeding safety limit (> 8 MiB). | Retry with exponential backoff or check network reachability via `doctor --anonymous`. |
+| `1` | User Error | Local argument/flag validation failure, mutually exclusive flags (e.g. `--content` with `--file`), content size limit exceeded (> 524,288 bytes), missing mandatory `--confirm`, missing or unreadable input file, commercial plan/entitlement/capacity/quota refusals (`inventory_capacity_exceeded`, `usage_capacity_exceeded`, plan-gated `403`), or non-retryable HTTP 4xx client errors (400 Bad Request, 404 Not Found, 409 Conflict, 428 Precondition Required). | Check parameters, resource ID, or account limits at `https://xmemo.dev/me`. |
+| `2` | Auth Error | Missing credentials (unauthenticated), expired or invalid token, HTTP 401 Unauthorized, auth/scope HTTP 403 Forbidden, `auth status --verify` failure, or `doctor` auth invalid. | Run `login --allow-plaintext` or configure `XMEMO_KEY`. |
+| `3` | Server / Network Error | HTTP 5xx server errors, transient rate limits or inventory readiness refusals (`usage_rate_exceeded`, `inventory_authority_incomplete`, `inventory_census_incomplete`, or `retryable: true`), connection refused (`ECONNREFUSED`), host unreachable (`ENOTFOUND`), request timeout (`ETIMEDOUT`), or response size exceeding safety limit (> 8 MiB). | Retry with exponential backoff or check network reachability via `doctor --anonymous`. |
 
 ## Limitations
 

@@ -17,6 +17,7 @@ import {
   parseJsonResponse,
   extractRequestId,
   apiErrorMessage,
+  resolveRestFailure,
   safeJson,
   sanitizeTerminalText,
   formatMemoryContent,
@@ -228,16 +229,23 @@ export async function requestTemporaryMemoryOperation(command, options, flags, c
       } else {
         console.error('Your human account has a pending bind confirmation. Run "auth claim-confirm" to finish the formal-token handoff. Do not share the bind URL or confirmation value.');
       }
-    } else {
-      const reqId = extractRequestId(data);
-      const reqSuffix = reqId ? ` (request_id: ${reqId})` : '';
-      console.error(`Temporary ${command} failed: ${apiErrorMessage(data, safeJson(data))}${reqSuffix}`);
+      const exitCode = exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode);
+      process.exit(exitCode);
     }
-    const exitCode = exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode);
-    if (exitCode === EXIT_CODE.AUTH_ERROR && (!options || !options.json)) {
+    const resolved = resolveRestFailure(data, res.statusCode, res.headers, safeJson(data));
+    const reqId = extractRequestId(data);
+    if (options.json) {
+      const errorObj = { code: resolved.code, message: resolved.message };
+      if (reqId) errorObj.request_id = reqId;
+      console.log(safeJson({ ok: false, error: errorObj }));
+    } else {
+      const reqSuffix = reqId ? ` (request_id: ${reqId})` : '';
+      console.error(`Temporary ${command} failed: ${resolved.message} (Code: ${resolved.code})${reqSuffix}`);
+    }
+    if (resolved.exitCode === EXIT_CODE.AUTH_ERROR && (!options || !options.json)) {
       printAuthErrorHint(credential);
     }
-    process.exit(exitCode);
+    process.exit(resolved.exitCode);
   }
 
   if (command === 'recall' || command === 'search') {

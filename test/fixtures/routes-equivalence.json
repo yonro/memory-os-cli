@@ -181,6 +181,11 @@
         "method": "GET",
         "path": "/v1/auth/token/validate",
         "bodyKeys": null
+      },
+      {
+        "method": "GET",
+        "path": "/v1/me/agents",
+        "bodyKeys": null
       }
     ],
     "expectedExitCode": 0
@@ -264,6 +269,11 @@
       {
         "method": "GET",
         "path": "/v1/auth/token/validate",
+        "bodyKeys": null
+      },
+      {
+        "method": "GET",
+        "path": "/v1/me/agents",
         "bodyKeys": null
       }
     ],
@@ -1234,5 +1244,171 @@
     },
     "expectedRequests": [],
     "expectedExitCode": 1
+  },
+  {
+    "name": "dream: dream-list with filters",
+    "args": [
+      "dream-list",
+      "--limit",
+      "5",
+      "--status",
+      "succeeded",
+      "--trigger-kind",
+      "scheduled",
+      "--team-id",
+      "team-abc"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "GET",
+        "path": "/v1/me/dream/runs?limit=5&status=succeeded&trigger_kind=scheduled&team_id=team-abc",
+        "bodyKeys": null
+      }
+    ],
+    "expectedExitCode": 0
+  },
+  {
+    "name": "dream: dream-feed with filters",
+    "args": [
+      "dream-feed",
+      "--limit",
+      "5",
+      "--kind",
+      "digest",
+      "--run-id",
+      "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "--team-id",
+      "team-abc"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "GET",
+        "path": "/v1/me/dream/feed?limit=5&kind=digest&run_id=a1b2c3d4-e5f6-7890-abcd-ef1234567890&team_id=team-abc",
+        "bodyKeys": null
+      }
+    ],
+    "expectedExitCode": 0
+  },
+  {
+    "name": "dream: dream-digest auto-latest",
+    "args": [
+      "dream-digest",
+      "--latest"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "GET",
+        "path": "/v1/me/dream/runs?status=succeeded&limit=1",
+        "bodyKeys": null
+      },
+      {
+        "method": "GET",
+        "path": "/v1/me/dream/runs/a1b2c3d4-e5f6-7890-abcd-ef1234567890/outcomes?kind=digest&limit=1",
+        "bodyKeys": null
+      }
+    ],
+    "expectedExitCode": 0
+  },
+  {
+    "name": "cloud-skill: show with team-id forwards team_id to detail and components",
+    "args": [
+      "cloud-skill-show",
+      "--id",
+      "skill-123",
+      "--team-id",
+      "team-abc"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "GET",
+        "path": "/v1/skills/skill-123?team_id=team-abc",
+        "bodyKeys": null
+      },
+      {
+        "method": "GET",
+        "path": "/v1/skills/skill-123/components?team_id=team-abc",
+        "bodyKeys": null
+      }
+    ],
+    "expectedExitCode": 0
+  },
+  {
+    "name": "cloud-skill: render with team-id, revision, and format",
+    "args": [
+      "cloud-skill-render",
+      "--id",
+      "skill-123",
+      "--team-id",
+      "team-abc",
+      "--revision",
+      "rev-2",
+      "--format",
+      "markdown"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "GET",
+        "path": "/v1/skills/skill-123/render?team_id=team-abc&revision=rev-2&format=markdown",
+        "bodyKeys": null
+      }
+    ],
+    "expectedExitCode": 0
+  },
+  {
+    "name": "knowledge: knowledge-search",
+    "args": [
+      "knowledge-search",
+      "--query",
+      "deployment",
+      "--base",
+      "kb-123",
+      "--mode",
+      "hybrid",
+      "--limit",
+      "5",
+      "--team-id",
+      "team-abc"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "POST",
+        "path": "/v1/knowledge/search",
+        "bodyKeys": [
+          "cursor",
+          "knowledge_base_id",
+          "limit",
+          "mode",
+          "query",
+          "team_id"
+        ]
+      }
+    ],
+    "expectedExitCode": 0
+  },
+  {
+    "name": "knowledge: search-knowledge alias",
+    "args": [
+      "search-knowledge",
+      "--query",
+      "deployment"
+    ],
+    "options": {},
+    "expectedRequests": [
+      {
+        "method": "POST",
+        "path": "/v1/knowledge/search",
+        "bodyKeys": [
+          "cursor",
+          "query"
+        ]
+      }
+    ],
+    "expectedExitCode": 0
   }
 ]

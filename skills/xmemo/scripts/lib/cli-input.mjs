@@ -1,25 +1,17 @@
 import {
-  DEFAULT_BASE_URL,
-  DEFAULT_TIMEOUT_MS,
-  MAX_STATE_TTL_SECONDS,
-  COMMAND_FLAGS,
-  AUTH_FLAGS,
-  parseStrictBoolean,
-  parsePositiveInteger,
-  parseIntegerInRange,
-  parseJsonObject,
+  DEFAULT_BASE_URL, DEFAULT_TIMEOUT_MS, MAX_STATE_TTL_SECONDS,
+  COMMAND_FLAGS, AUTH_FLAGS, parseStrictBoolean, parsePositiveInteger,
+  parseIntegerInRange, parseJsonObject,
 } from './core.mjs';
-import {
-  readStdin,
-  readStdinContent,
-  readBoundedFile,
-} from './bounded-read.mjs';
-import {
-  normalizeTimeFilterAliases,
-  validateTimeFilters,
-} from './time-filters.mjs';
+import { readStdin, readStdinContent, readBoundedFile } from './bounded-read.mjs';
+import { normalizeTimeFilterAliases, validateTimeFilters } from './time-filters.mjs';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BOOL_FLAGS = new Set([
+  'json', 'terminal', 'no-json', 'plain', 'verify', 'compact', 'help', 'version',
+  'check', 'allow-plaintext', 'from-stdin', 'anonymous', 'revoke-environment-token',
+  'expand-documents', 'expand_documents', 'if-unset', 'if_unset', 'latest',
+]);
 
 export function isStdoutTty() {
   const env = process.env;
@@ -44,7 +36,6 @@ export function readOptionValue(args, index, key, inlineValue) {
   return { value, index: index + 1 };
 }
 
-// Helper to parse arguments
 export function parseArgs(args) {
   const options = {
     json: false, terminal: false,
@@ -65,39 +56,23 @@ export function parseArgs(args) {
       const eq = rawKey.indexOf('=');
       const key = eq === -1 ? rawKey : rawKey.slice(0, eq);
       const inlineValue = eq === -1 ? undefined : rawKey.slice(eq + 1);
-      const isBoolFlag = ['json', 'terminal', 'no-json', 'plain', 'verify', 'compact', 'help', 'version', 'check', 'allow-plaintext', 'from-stdin', 'anonymous', 'revoke-environment-token', 'expand-documents', 'expand_documents', 'if-unset', 'if_unset'].includes(key);
-      if (isBoolFlag) {
+      if (BOOL_FLAGS.has(key)) {
         rejectBooleanValue(key, inlineValue);
         if (key === 'json') explicitJson = true;
         else if (['terminal', 'no-json', 'plain'].includes(key)) explicitTerminal = true;
-        else if (key === 'from-stdin') flags[key] = true;
-        else if (key === 'check') {
-          options.check = true;
-          flags.check = true;
-        }
+        else if (key === 'from-stdin' || key === 'latest') flags[key] = true;
+        else if (key === 'check') { options.check = true; flags.check = true; }
         else if (key === 'expand-documents' || key === 'expand_documents') {
-          flags['expand-documents'] = true;
-          flags.expand_documents = true;
-        }
-        else if (key === 'if-unset' || key === 'if_unset') {
-          flags['if-unset'] = true;
-          flags.if_unset = true;
-        }
-        else if (key === 'allow-plaintext') options.allowPlaintext = true;
+          flags['expand-documents'] = true; flags.expand_documents = true;
+        } else if (key === 'if-unset' || key === 'if_unset') {
+          flags['if-unset'] = true; flags.if_unset = true;
+        } else if (key === 'allow-plaintext') options.allowPlaintext = true;
         else if (key === 'revoke-environment-token') options.revokeEnvironmentToken = true;
         else options[key] = true;
       } else if (key === 'confirm') {
-        if (inlineValue !== undefined) {
-          flags.confirm = parseStrictBoolean(inlineValue, '--confirm');
-        } else {
-          const nextArg = args[i + 1];
-          if (nextArg === 'true' || nextArg === 'false') {
-            flags.confirm = nextArg === 'true';
-            i++;
-          } else {
-            flags.confirm = true;
-          }
-        }
+        if (inlineValue !== undefined) flags.confirm = parseStrictBoolean(inlineValue, '--confirm');
+        else if (args[i + 1] === 'true' || args[i + 1] === 'false') flags.confirm = args[++i] === 'true';
+        else flags.confirm = true;
       } else if (key === 'base-url' || key === 'timeout-ms') {
         const parsed = readOptionValue(args, i, key, inlineValue);
         options[key === 'base-url' ? 'baseUrl' : 'timeoutMs'] = parsed.value;
@@ -117,16 +92,13 @@ export function parseArgs(args) {
       else if (key === 'v') options.verify = true;
       else if (key === 'h') options.help = true;
       else throw new Error(`Unknown short option: -${key}`);
-    } else {
-      positionals.push(arg);
-    }
+    } else positionals.push(arg);
   }
 
   if (explicitJson && explicitTerminal) throw new Error('Cannot specify both --json and --terminal.');
-  const isTty = isStdoutTty();
   if (explicitJson) options.json = true;
   else if (explicitTerminal) { options.json = false; options.terminal = true; }
-  else options.json = !isTty;
+  else options.json = !isStdoutTty();
 
   return { command: positionals[0], subcommand: positionals[1], positionals, options, flags };
 }
@@ -158,9 +130,14 @@ export function validateCommandInput(command, subcommand, positionals, options, 
     }
   }
 
+  if (command === 'dream-digest' && flags.id !== undefined && flags.latest) {
+    throw new Error('Cannot specify both --id and --latest.');
+  }
+
   const required = {
-    read: ['id'], relationships: ['id'], 'dream-digest': ['id'], update: ['id'], forget: ['id'], restore: ['id'], remember: ['content|file'],
+    read: ['id'], relationships: ['id'], update: ['id'], forget: ['id'], restore: ['id'], remember: ['content|file'],
     recall: ['query'], search: ['query'], 'recall-context': ['query'],
+    'knowledge-search': ['query'], 'search-knowledge': ['query'],
     'todo-add': ['content'], 'todo-done': ['id|todo_id'], 'expense-add': ['item', 'amount'], 'expense-delete': ['id'], 'ledger-delete': ['id'],
     'cloud-skill-show': ['id|slug'], 'cloud-skill-render': ['id|slug'],
   };
@@ -168,6 +145,40 @@ export function validateCommandInput(command, subcommand, positionals, options, 
     const alternatives = requirement.split('|');
     if (!alternatives.some((key) => flags[key] !== undefined && String(flags[key]).trim())) {
       throw new Error(`${command} requires --${alternatives.join(' or --')}.`);
+    }
+  }
+
+  if (command === 'update') {
+    const rawMemoryType = flags['memory-type'] !== undefined ? flags['memory-type'] : flags.memory_type;
+    if (rawMemoryType !== undefined) {
+      if (!String(rawMemoryType).trim()) {
+        throw new Error('--memory-type must be a non-empty string.');
+      }
+      flags.memory_type = String(rawMemoryType).trim();
+      delete flags['memory-type'];
+    }
+    const updateKeys = ['content', 'path', 'metadata', 'bucket', 'scope', 'memory_type'];
+    if (!updateKeys.some((k) => flags[k] !== undefined)) {
+      throw new Error('update requires at least one of --content, --path, --metadata, --memory-type, --bucket, or --scope.');
+    }
+  }
+
+  if (command === 'knowledge-search' || command === 'search-knowledge') {
+    if (String(flags.query).length > 500) {
+      throw new Error('--query must be at most 500 characters.');
+    }
+    if (flags.mode !== undefined && !['rrf', 'hybrid', 'lexical', 'semantic'].includes(String(flags.mode))) {
+      throw new Error('--mode must be one of: rrf, hybrid, lexical, semantic.');
+    }
+    if (flags.alpha !== undefined) {
+      const alpha = Number(flags.alpha);
+      if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
+        throw new Error('--alpha must be a number between 0 and 1.');
+      }
+      flags.alpha = alpha;
+    }
+    if (flags.k !== undefined) {
+      flags.k = parseIntegerInRange(flags.k, '--k', 1, 1000);
     }
   }
 
@@ -179,7 +190,8 @@ export function validateCommandInput(command, subcommand, positionals, options, 
     throw new Error('Cannot specify both --id and --slug.');
   }
 
-  if (flags.limit !== undefined) flags.limit = parsePositiveInteger(flags.limit, '--limit', command === 'read' ? 1_000_000 : 100);
+  const maxLimit = command === 'read' ? 1_000_000 : (command === 'dream-feed' ? 200 : 100);
+  if (flags.limit !== undefined) flags.limit = parsePositiveInteger(flags.limit, '--limit', maxLimit);
   if (flags['top-n'] !== undefined || flags.top_n !== undefined) {
     const rawVal = flags['top-n'] !== undefined ? flags['top-n'] : flags.top_n;
     const parsed = parseIntegerInRange(rawVal, '--top-n', 1, 200);

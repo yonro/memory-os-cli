@@ -1,14 +1,15 @@
-import { EXIT_CODE, exitCodeForHttpStatus, exitCodeForErrorCode, exitCodeForError, REST_ROUTES } from '../lib/core.mjs';
+import { EXIT_CODE, exitCodeForError, REST_ROUTES } from '../lib/core.mjs';
 import { printMemoryResults } from '../lib/auth-state.mjs';
 import { processDocumentStubs, flushJsonAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest, parseJsonResponse, extractRequestId, extractId,
-  apiErrorMessage, outputRestError, handleRestError, outputJsonFailure,
+  resolveRestFailure, outputRestError, handleRestError, outputJsonFailure,
   safeJson, sanitizeTerminalText, formatMemoryContent, describeError, extractRecord,
 } from '../lib/api.mjs';
 import { RECALL_SEARCH_TIME_FILTER_KEYS, RECALL_SEARCH_QUERY_KEYS } from '../lib/time-filters.mjs';
 import { printAuthErrorHint } from '../lib/auth-hint.mjs';
 import { handleMemoryLifecycle } from './memory-lifecycle.mjs';
+import { handleKnowledgeSearch } from './knowledge.mjs';
 import { checkUpdate } from '../lib/update-check.mjs';
 
 function reqSuffix(data) {
@@ -16,20 +17,24 @@ function reqSuffix(data) {
   return reqId ? ` (request_id: ${reqId})` : '';
 }
 
-function failRequest(data, statusCode, prefix, options) {
+function failRequest(data, statusCode, headers, prefix, options) {
+  const resolved = resolveRestFailure(data, statusCode, headers);
   console.error(`${prefix}${reqSuffix(data)}`);
-  const exitCode = exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(statusCode);
-  if (exitCode === EXIT_CODE.AUTH_ERROR && (!options || !options.json)) {
+  if (resolved.exitCode === EXIT_CODE.AUTH_ERROR && (!options || !options.json)) {
     printAuthErrorHint(options?.credential);
   }
-  process.exit(exitCode);
+  process.exit(resolved.exitCode);
 }
 
 export async function handleMemory(ctx) {
   const { command, options, flags, token } = ctx;
 
-  if (['relationships', 'forget', 'restore'].includes(command)) {
+  if (['relationships', 'forget', 'restore', 'update'].includes(command)) {
     return handleMemoryLifecycle(ctx);
+  }
+
+  if (command === 'knowledge-search') {
+    return handleKnowledgeSearch(ctx);
   }
 
   if (command === 'restart-snapshot' || command === 'restart-restore') {
@@ -45,10 +50,11 @@ export async function handleMemory(ctx) {
           console.log(safeJson({ ok: true, ...payload }));
           process.exit(EXIT_CODE.SUCCESS);
         }
-        outputJsonFailure(data, res.statusCode);
+        outputJsonFailure(data, res.statusCode, res.headers);
       }
       if (!succeeded) {
-        failRequest(data, res.statusCode, `${label} failed: ${apiErrorMessage(data)} (HTTP ${res.statusCode})`, options);
+        const resolved = resolveRestFailure(data, res.statusCode, res.headers);
+        failRequest(data, res.statusCode, res.headers, `${label} failed: ${resolved.message} (HTTP ${res.statusCode})`, options);
       }
       if (command === 'restart-snapshot') {
         console.log(`✅ Restart snapshot saved.\nID: ${sanitizeTerminalText(extractId(data))}${data.expires_at ? `\nExpires: ${sanitizeTerminalText(data.expires_at)}` : ''}`);
@@ -88,12 +94,21 @@ export async function handleMemory(ctx) {
       const data = parseJsonResponse(res, 'Recall context request');
       const succeeded = res.statusCode >= 200 && res.statusCode < 300 && data.ok !== false;
       if (options.json) {
-        if (succeeded) await checkUpdate(ctx);
-        console.log(safeJson(data));
-        process.exit(succeeded ? EXIT_CODE.SUCCESS : (exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode)));
+        if (succeeded) {
+          await checkUpdate(ctx);
+          console.log(safeJson(data));
+          process.exit(EXIT_CODE.SUCCESS);
+        }
+        if (data && typeof data === 'object' && data.error && typeof data.error === 'object') {
+          const resolved = resolveRestFailure(data, res.statusCode, res.headers);
+          console.log(safeJson(data));
+          process.exit(resolved.exitCode);
+        }
+        outputJsonFailure(data, res.statusCode, res.headers);
       }
       if (!succeeded) {
-        failRequest(data, res.statusCode, `Error: ${apiErrorMessage(data)} (Code: ${data.error?.code || `HTTP ${res.statusCode}`})`, options);
+        const resolved = resolveRestFailure(data, res.statusCode, res.headers);
+        failRequest(data, res.statusCode, res.headers, `Error: ${resolved.message} (Code: ${resolved.code})`, options);
       }
       const items = Array.isArray(data.items) ? data.items.length : 0;
       const contextText = sanitizeTerminalText(data.context_text || '');
@@ -160,54 +175,6 @@ export async function handleMemory(ctx) {
     }
   }
 
-  if (command === 'update') {
-    const endpoint = REST_ROUTES.memory(flags.id);
-    const body = {};
-    for (const k of ['content', 'path', 'metadata', 'bucket', 'scope']) {
-      if (flags[k] !== undefined) body[k] = flags[k];
-    }
-
-    try {
-      const res = await makeHttpRequest(options.baseUrl, endpoint, 'PATCH', body, { Authorization: `Bearer ${token}` }, options.timeoutMs);
-
-      if (res.statusCode === 400) {
-        let errData = null;
-        try { errData = parseJsonResponse(res, 'Update memory request'); } catch {}
-        const code = errData?.error?.code || 'invalid_request';
-        const fallbackMsg = code === 'invalid_memory_id'
-          ? `Invalid memory ID: '${flags.id}'.`
-          : 'Invalid update request.';
-        const msg = apiErrorMessage(errData, fallbackMsg);
-        outputRestError(code, msg, options, errData, EXIT_CODE.USER_ERROR);
-      }
-
-      const data = handleRestError(res, {
-        notFoundMessage: `Memory '${flags.id}' not found.`,
-        context: 'Update memory request',
-        options,
-      });
-
-      const record = extractRecord(data);
-      const memoryId = record?.id || record?.memory_id || flags.id;
-      if (options.json) {
-        console.log(safeJson({
-          ok: true,
-          id: memoryId,
-          path: record?.path || flags.path || '',
-          updated: true,
-          ...(typeof record === 'object' ? record : {}),
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
-      }
-
-      console.log(`✅ Memory updated.\nID: ${sanitizeTerminalText(memoryId)}${flags.path ? `\nPath: ${sanitizeTerminalText(flags.path)}` : ''}`);
-      process.exit(EXIT_CODE.SUCCESS);
-    } catch (e) {
-      console.error('Update memory failed:', describeError(e));
-      process.exit(exitCodeForError(e));
-    }
-  }
-
   if (command === 'remember' || command === 'recall' || command === 'search') {
     try {
       const useFilteredReadEndpoint = command !== 'remember'
@@ -236,12 +203,20 @@ export async function handleMemory(ctx) {
         });
       }
       if (options.json) {
-        if (succeeded && command === 'recall') await checkUpdate(ctx);
-        return flushJsonAndExit(data, succeeded ? EXIT_CODE.SUCCESS : (exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode)));
+        if (succeeded) {
+          if (command === 'recall') await checkUpdate(ctx);
+          return flushJsonAndExit(data, EXIT_CODE.SUCCESS);
+        }
+        if (data && typeof data === 'object' && data.error && typeof data.error === 'object') {
+          const resolved = resolveRestFailure(data, res.statusCode, res.headers);
+          return flushJsonAndExit(data, resolved.exitCode);
+        }
+        outputJsonFailure(data, res.statusCode, res.headers);
       }
 
       if (!succeeded) {
-        failRequest(data, res.statusCode, `Error: ${apiErrorMessage(data)} (Code: ${data.error?.code || `HTTP ${res.statusCode}`})`, options);
+        const resolved = resolveRestFailure(data, res.statusCode, res.headers);
+        failRequest(data, res.statusCode, res.headers, `Error: ${resolved.message} (Code: ${resolved.code})`, options);
       }
 
       if (command === 'recall' || command === 'search') {

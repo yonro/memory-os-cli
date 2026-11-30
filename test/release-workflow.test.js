@@ -190,9 +190,11 @@ test('skillhub frontmatter injection logic preserves original SKILL.md and adds 
     `iconUrl: ${JSON.stringify('https://xmemo.dev/xmemo-claude-connector-icon.png')}`,
   ];
 
+  const strippedFrontmatter = originalFrontmatter.replace(/^version:\s*.*(?:\r?\n|$)/m, '').trimEnd();
+
   const newFrontmatter = [
     '---',
-    originalFrontmatter.trimEnd(),
+    strippedFrontmatter,
     ...appendedLines,
     '---',
   ].join('\n');

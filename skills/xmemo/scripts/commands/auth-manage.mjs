@@ -37,6 +37,50 @@ import {
   describeError,
 } from '../lib/api.mjs';
 
+function normalizeConnectionUsage(rawUsage) {
+  if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) {
+    return null;
+  }
+  const used = Number(rawUsage.used);
+  const hasLimit = rawUsage.limit !== undefined && rawUsage.limit !== null;
+  const limit = hasLimit ? Number(rawUsage.limit) : null;
+  if (!Number.isFinite(used) || (hasLimit && !Number.isFinite(limit))) {
+    return null;
+  }
+  const normalized = {
+    used,
+    limit,
+    at_limit: Boolean(rawUsage.at_limit),
+    over_limit: Boolean(rawUsage.over_limit),
+  };
+  if (typeof rawUsage.breakdown === 'string' && rawUsage.breakdown.trim()) {
+    normalized.breakdown = sanitizeTerminalText(rawUsage.breakdown.trim());
+  }
+  return normalized;
+}
+
+async function fetchBestEffortConnectionUsage(baseUrl, token, timeoutMs) {
+  try {
+    const res = await makeHttpRequest(baseUrl, REST_ROUTES.meAgents, 'GET', null, {
+      'Authorization': `Bearer ${token}`
+    }, timeoutMs);
+    if (res.statusCode < 200 || res.statusCode >= 300) return null;
+    const data = parseJsonResponse(res, 'Agent connection usage');
+    return normalizeConnectionUsage(data?.connection_usage);
+  } catch {
+    return null;
+  }
+}
+
+function formatConnectionUsageLine(usage) {
+  if (!usage) return '';
+  const slotText = usage.limit !== null ? `${usage.used}/${usage.limit}` : `${usage.used}`;
+  const stateLabel = usage.over_limit
+    ? ' (over limit)'
+    : (usage.at_limit ? ' (at limit)' : '');
+  return `\nConnections: ${slotText}${stateLabel}`;
+}
+
 export async function handleAuthManage(ctx) {
   const { subcommand, options, flags } = ctx;
 
@@ -68,11 +112,19 @@ export async function handleAuthManage(ctx) {
         }, options.timeoutMs);
         const data = parseJsonResponse(res, 'Token verification');
         if (res.statusCode === 200) {
+          const connectionUsage = await fetchBestEffortConnectionUsage(options.baseUrl, token, options.timeoutMs);
           if (options.json) {
-            console.log(safeJson({ status: 'valid', credential_source: credentialSource, scopes: data.scopes, setup_state: data.setup_state }));
+            const payload = {
+              status: 'valid',
+              credential_source: credentialSource,
+              scopes: data.scopes,
+              setup_state: data.setup_state,
+              ...(connectionUsage ? { connection_usage: connectionUsage } : {}),
+            };
+            console.log(safeJson(payload));
           } else {
             const scopes = Array.isArray(data.scopes) ? data.scopes : [];
-            console.log(`Status: Logged in (verified)\nCredential Source: ${credentialSource}\nScopes: ${scopes.join(', ')}`);
+            console.log(`Status: Logged in (verified)\nCredential Source: ${credentialSource}\nScopes: ${scopes.join(', ')}${formatConnectionUsageLine(connectionUsage)}`);
           }
         } else {
           if (options.json) {

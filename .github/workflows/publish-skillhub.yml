@@ -113,7 +113,7 @@ jobs:
             throw new Error('Frontmatter delimiter not found in extracted SKILL.md');
           }
 
-          const originalFrontmatter = fmMatch[1];
+          const originalFrontmatter = fmMatch[1].replace(/^version:\s*.*(?:\r?\n|$)/m, '');
           const body = content.slice(fmMatch[0].length);
 
           const descMatch = originalFrontmatter.match(/^description:\s*([\s\S]+?)$/m);

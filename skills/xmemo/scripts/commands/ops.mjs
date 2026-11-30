@@ -14,6 +14,7 @@ import {
   extractId,
   extractList,
   apiErrorMessage,
+  resolveRestFailure,
   safeJson,
   sanitizeTerminalText,
   formatMemoryContent,
@@ -147,10 +148,11 @@ export async function handleOps(ctx) {
       }, {}, options.timeoutMs);
       const data = parseJsonResponse(res, 'Doctor health check');
       if (res.statusCode < 200 || res.statusCode >= 300 || data.ok === false) {
+        const resolved = resolveRestFailure(data, res.statusCode, res.headers, safeJson(data));
         const reqId = extractRequestId(data);
         const reqSuffix = reqId ? ` (request_id: ${reqId})` : '';
-        console.error(`Doctor health check failed: ${apiErrorMessage(data, safeJson(data))}${reqSuffix}`);
-        process.exit(exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode));
+        console.error(`Doctor health check failed: ${resolved.message}${reqSuffix}`);
+        process.exit(resolved.exitCode);
       }
       if (options.json) {
         await checkUpdate(ctx);
@@ -186,7 +188,11 @@ export async function handleOps(ctx) {
   if (command === 'save-state' || command === 'state-save') opName = 'state-save';
   if (command === 'restore-state' || command === 'state-restore') opName = 'state-restore';
   if (command === 'expense-delete' || command === 'ledger-delete') opName = 'expense-delete';
-  const opArgs = opName === 'expense-delete' ? { id: flags.id } : flags;
+  let opArgs = opName === 'expense-delete' ? { id: flags.id } : flags;
+  if (opName === 'update' && (flags['memory-type'] !== undefined || flags.memory_type !== undefined)) {
+    const { 'memory-type': dashedType, ...restFlags } = flags;
+    opArgs = { ...restFlags, memory_type: String(dashedType !== undefined ? dashedType : flags.memory_type).trim() };
+  }
 
   try {
     const discovery = command === 'doctor' && options.json
@@ -203,25 +209,47 @@ export async function handleOps(ctx) {
     const data = parseJsonResponse(res, `${opName} request`);
     const isDoctorAuthInvalid = opName === 'doctor' && data.result?.auth_valid === false;
     const succeeded = res.statusCode >= 200 && res.statusCode < 300 && data.ok !== false && !isDoctorAuthInvalid;
+    const resolvedFailure = !succeeded && !isDoctorAuthInvalid
+      ? resolveRestFailure(data, res.statusCode, res.headers)
+      : null;
     if (options.json) {
-      const output = opName === 'doctor'
-        ? withDoctorDiagnostics(data, discovery, doctorNextAction({ credential, anonymous: false }))
-        : data;
+      let output;
+      if (opName === 'doctor') {
+        output = withDoctorDiagnostics(data, discovery, doctorNextAction({ credential, anonymous: false }));
+      } else if (resolvedFailure && (!data || typeof data !== 'object' || !data.error || typeof data.error !== 'object')) {
+        const reqId = extractRequestId(data);
+        const errorObj = { code: resolvedFailure.code, message: resolvedFailure.message };
+        if (reqId) errorObj.request_id = reqId;
+        output = { ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), ok: false, error: errorObj };
+      } else {
+        output = data;
+      }
       if (succeeded && opName === 'doctor') {
         await checkUpdate(ctx);
       }
       console.log(safeJson(output));
+      if (succeeded) {
+        process.exit(EXIT_CODE.SUCCESS);
+      }
       const failureExitCode = isDoctorAuthInvalid
         ? EXIT_CODE.AUTH_ERROR
-        : (exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode));
-      process.exit(succeeded ? EXIT_CODE.SUCCESS : failureExitCode);
+        : (resolvedFailure?.exitCode ?? exitCodeForHttpStatus(res.statusCode));
+      process.exit(failureExitCode);
     }
 
     if (!succeeded) {
       const reqId = extractRequestId(data);
       const reqSuffix = reqId ? ` (request_id: ${reqId})` : '';
-      console.error(`Error: ${apiErrorMessage(data)} (Code: ${data.error?.code || `HTTP ${res.statusCode}`})${reqSuffix}`);
-      const failureExitCode = exitCodeForErrorCode(data?.error?.code) ?? exitCodeForHttpStatus(res.statusCode);
+      const errCode = isDoctorAuthInvalid
+        ? (data.error?.code || `HTTP ${res.statusCode}`)
+        : resolvedFailure.code;
+      const errMsg = isDoctorAuthInvalid
+        ? apiErrorMessage(data)
+        : resolvedFailure.message;
+      const failureExitCode = isDoctorAuthInvalid
+        ? EXIT_CODE.AUTH_ERROR
+        : resolvedFailure.exitCode;
+      console.error(`Error: ${errMsg} (Code: ${errCode})${reqSuffix}`);
       if (failureExitCode === EXIT_CODE.AUTH_ERROR && (!options || !options.json)) {
         printAuthErrorHint(credential);
       }
