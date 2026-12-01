@@ -633,12 +633,21 @@ export async function startStdioServer(env = process.env) {
   const mcpUrl = `${baseUrl}/mcp`;
 
   // Track session state
-  let sessionId = null;
-  let remoteAvailable = false;
+  const ctx = {
+    token,
+    mcpUrl,
+    remoteAvailable: false,
+    sessionId: null,
+    originError,
+    probeInitializeResult: null
+  };
 
-  // Attempt remote initialize to check availability
+  // Attempt remote initialize to check availability and capture baseline metadata
   if (token && !originError) {
-    remoteAvailable = await probeRemote(mcpUrl, token);
+    const probe = await probeRemote(mcpUrl, token);
+    ctx.remoteAvailable = probe.available;
+    ctx.sessionId = probe.sessionId;
+    ctx.probeInitializeResult = probe.initializeResult;
   }
 
   const rl = await createLineReader();
@@ -655,10 +664,10 @@ export async function startStdioServer(env = process.env) {
       continue;
     }
 
-    const response = await handleRequest(request, { token, mcpUrl, remoteAvailable, sessionId, originError });
+    const response = await handleRequest(request, ctx);
     if (response) {
       if (response._sessionId) {
-        sessionId = response._sessionId;
+        ctx.sessionId = response._sessionId;
         delete response._sessionId;
       }
       writeResponse(response);
@@ -721,13 +730,60 @@ async function handleRequest(request, ctx) {
   }
 }
 
-function handleInitialize(id, params, ctx) {
+async function handleInitialize(id, params, ctx) {
+  let remoteResult = null;
+  let remoteSessionId = null;
+
+  if (ctx.token && !ctx.originError && ctx.remoteAvailable) {
+    const initParams = {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'xmemo-mcp-stdio', version: CLI_VERSION },
+      ...(params && typeof params === 'object' ? params : {})
+    };
+    const remoteResponse = await forwardToRemote(
+      { jsonrpc: '2.0', id, method: 'initialize', params: initParams },
+      ctx
+    );
+    if (remoteResponse && remoteResponse.result && !remoteResponse.error) {
+      remoteResult = remoteResponse.result;
+      remoteSessionId = remoteResponse._sessionId || null;
+    } else if (ctx.remoteAvailable && ctx.probeInitializeResult) {
+      remoteResult = ctx.probeInitializeResult;
+    }
+  }
+
+  const response = makeResult(id, buildInitializeResult(remoteResult));
+  if (remoteSessionId) {
+    response._sessionId = remoteSessionId;
+  }
+  return response;
+}
+
+function buildInitializeResult(remoteResult) {
+  const mergedCapabilities = { ...SERVER_CAPABILITIES };
+  if (remoteResult && typeof remoteResult.capabilities === 'object' && remoteResult.capabilities !== null) {
+    for (const [key, value] of Object.entries(remoteResult.capabilities)) {
+      if (value !== undefined && value !== null) {
+        mergedCapabilities[key] = value;
+      }
+    }
+  }
+
   const result = {
-    protocolVersion: '2024-11-05',
-    capabilities: SERVER_CAPABILITIES,
+    protocolVersion:
+      typeof remoteResult?.protocolVersion === 'string' && remoteResult.protocolVersion.trim()
+        ? remoteResult.protocolVersion
+        : '2024-11-05',
+    capabilities: mergedCapabilities,
     serverInfo: SERVER_INFO
   };
-  return makeResult(id, result);
+
+  if (typeof remoteResult?.instructions === 'string' && remoteResult.instructions.trim().length > 0) {
+    result.instructions = remoteResult.instructions;
+  }
+
+  return result;
 }
 
 async function handleToolsList(id, params, ctx) {
@@ -796,10 +852,38 @@ async function probeRemote(mcpUrl, token) {
       }),
       signal: AbortSignal.timeout(10000)
     });
-    return response.ok;
+    if (!response.ok) {
+      return { available: false, sessionId: null, initializeResult: null };
+    }
+    const sessionId = response.headers.get('mcp-session-id') || null;
+    let initializeResult = null;
+    try {
+      const parsed = await parseRemoteJsonRpcResponse(response, '__probe__');
+      if (parsed && parsed.result && !parsed.error) {
+        initializeResult = parsed.result;
+      }
+    } catch {
+      // Remote answered HTTP 2xx; keep available even if probe body was empty/unparseable
+    }
+    return { available: true, sessionId, initializeResult };
   } catch {
-    return false;
+    return { available: false, sessionId: null, initializeResult: null };
   }
+}
+
+async function parseRemoteJsonRpcResponse(response, requestId) {
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('text/event-stream')) {
+    // Parse SSE — take last data line as the JSON-RPC response
+    const text = await response.text();
+    const dataLines = text.split(/\r?\n/)
+      .filter(l => l.startsWith('data:'))
+      .map(l => l.slice(5).trim())
+      .filter(l => l);
+    const lastData = dataLines[dataLines.length - 1];
+    return lastData ? JSON.parse(lastData) : makeError(requestId, -32603, 'Empty SSE response');
+  }
+  return await response.json();
 }
 
 async function forwardToRemote(request, ctx) {
@@ -810,7 +894,7 @@ async function forwardToRemote(request, ctx) {
       authorization: `Bearer ${ctx.token}`,
       'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
     };
-    if (ctx.sessionId) {
+    if (ctx.sessionId && request.method !== 'initialize') {
       headers['mcp-session-id'] = ctx.sessionId;
     }
 
@@ -824,6 +908,7 @@ async function forwardToRemote(request, ctx) {
     if (!response.ok) {
       if (response.status === 401) {
         ctx.remoteAvailable = false;
+        ctx.probeInitializeResult = null;
         return makeError(request.id, -32002,
           `Authentication failed (HTTP 401). Verify your token: xmemo auth status --verify`
         );
@@ -836,20 +921,7 @@ async function forwardToRemote(request, ctx) {
     // Capture session ID from response headers
     const newSessionId = response.headers.get('mcp-session-id');
 
-    const contentType = response.headers.get('content-type') || '';
-    let result;
-    if (contentType.includes('text/event-stream')) {
-      // Parse SSE — take last data line as the JSON-RPC response
-      const text = await response.text();
-      const dataLines = text.split('\n')
-        .filter(l => l.startsWith('data:'))
-        .map(l => l.slice(5).trim())
-        .filter(l => l);
-      const lastData = dataLines[dataLines.length - 1];
-      result = lastData ? JSON.parse(lastData) : makeError(request.id, -32603, 'Empty SSE response');
-    } else {
-      result = await response.json();
-    }
+    const result = await parseRemoteJsonRpcResponse(response, request.id);
 
     if (newSessionId) {
       result._sessionId = newSessionId;

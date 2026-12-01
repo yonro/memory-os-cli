@@ -96,7 +96,7 @@ test('offline stdio tools/list exposes current full/free XMemo tools', async () 
   assert.deepEqual(tools.get('get_project_context').inputSchema.required, ['project_id']);
 });
 
-test('offline stdio initialize advertises tools, prompts, and resources', async () => {
+test('offline stdio initialize advertises tools, prompts, and resources without inventing instructions', async () => {
   const [response] = await callStdio([
     {
       jsonrpc: '2.0',
@@ -116,6 +116,7 @@ test('offline stdio initialize advertises tools, prompts, and resources', async 
     prompts: {},
     resources: {}
   });
+  assert.equal('instructions' in response.result, false, 'offline initialize must not fabricate instructions');
 });
 
 test('offline stdio exposes prompt templates and readable documentation resources', async () => {
@@ -540,6 +541,261 @@ test('stdio uses an isolated stored credential when env tokens are unset and env
   } finally {
     server.close();
   }
+});
+
+test('authenticated stdio initialize forwards hosted instructions verbatim and binds session for tools/list', async () => {
+  const http = await import('node:http');
+  const hostedInstructions =
+    'XMemo is the user\'s own long-term memory store.\n\nRetrieval: use recall when the user asks about saved memories.';
+  const remoteTool = {
+    name: 'remember',
+    description: 'Hosted remember tool',
+    inputSchema: { type: 'object', properties: { content: { type: 'string' } }, required: ['content'] }
+  };
+  const seen = [];
+
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      seen.push({
+        method: parsed.method,
+        id: parsed.id,
+        clientInfo: parsed.params?.clientInfo || null,
+        sessionHeader: req.headers['mcp-session-id'] || null
+      });
+      if (parsed.method === 'initialize') {
+        const sessionId = parsed.id === '__probe__' ? 'sess-probe-1' : 'sess-client-2';
+        res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': sessionId });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsed.id,
+          result: {
+            protocolVersion: '2025-03-26',
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: 'XMemo', version: '0.4.499' },
+            instructions: hostedInstructions
+          }
+        }));
+        return;
+      }
+      if (parsed.method === 'tools/list') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsed.id,
+          result: { tools: [remoteTool] }
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const mockUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const [initResp, toolsResp] = await callStdio(
+      [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'claude-code', version: '2.0.0' }
+          }
+        },
+        { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
+      ],
+      { XMEMO_KEY: 'test-mock-token', XMEMO_URL: mockUrl }
+    );
+
+    assert.equal(initResp.id, 1);
+    assert.equal(initResp.result.protocolVersion, '2025-03-26');
+    assert.equal(initResp.result.serverInfo.name, 'xmemo');
+    assert.equal(initResp.result.instructions, hostedInstructions);
+    assert.deepEqual(initResp.result.capabilities, {
+      tools: { listChanged: false },
+      prompts: {},
+      resources: {}
+    });
+
+    assert.equal(toolsResp.id, 2);
+    assert.deepEqual(toolsResp.result.tools, [remoteTool]);
+
+    const clientInit = seen.find((entry) => entry.method === 'initialize' && entry.id === 1);
+    assert.ok(clientInit, 'remote must receive client initialize');
+    assert.deepEqual(clientInit.clientInfo, { name: 'claude-code', version: '2.0.0' });
+    assert.equal(clientInit.sessionHeader, null, 'initialize must not send stale probe session id');
+
+    const toolsCall = seen.find((entry) => entry.method === 'tools/list');
+    assert.equal(toolsCall.sessionHeader, 'sess-client-2', 'tools/list must use session id from client initialize');
+  } finally {
+    server.close();
+  }
+});
+
+test('authenticated stdio initialize parses SSE instructions and omits instructions when remote sends none', async () => {
+  const http = await import('node:http');
+  const sseInstructions = 'Hosted SSE instructions verbatim.';
+  let mode = 'sse';
+
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      if (parsed.method === 'initialize' && mode === 'sse') {
+        const payload = JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsed.id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'XMemo', version: '0.4.499' },
+            instructions: sseInstructions
+          }
+        });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(`event: message\r\ndata: ${payload}\r\n\r\n`);
+        return;
+      }
+      if (parsed.method === 'initialize' && mode === 'blank') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: parsed.id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'XMemo', version: '0.4.499' }
+          }
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const mockUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const [sseResp] = await callStdio(
+      [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'sse-client', version: '1.0' } } }],
+      { XMEMO_KEY: 'test-mock-token', XMEMO_URL: mockUrl }
+    );
+    assert.equal(sseResp.result.instructions, sseInstructions);
+
+    mode = 'blank';
+    const [blankResp] = await callStdio(
+      [{ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'blank-client', version: '1.0' } } }],
+      { XMEMO_KEY: 'test-mock-token', XMEMO_URL: mockUrl }
+    );
+    assert.equal('instructions' in blankResp.result, false, 'must not invent instructions when remote omits them');
+  } finally {
+    server.close();
+  }
+});
+
+test('stdio initialize falls back cleanly without instructions when remote is offline, returns 401, or fails origin guard', async () => {
+  const http = await import('node:http');
+
+  // 1. Unreachable server (closed port) with a token -> local fallback, no instructions
+  const ephemeral = http.createServer();
+  await new Promise((resolve) => ephemeral.listen(0, '127.0.0.1', resolve));
+  const deadPort = ephemeral.address().port;
+  await new Promise((resolve) => ephemeral.close(resolve));
+
+  const [offlineInit, offlineTools] = await callStdio(
+    [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'offline-client', version: '1.0' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
+    ],
+    { XMEMO_KEY: 'test-mock-token', XMEMO_URL: `http://127.0.0.1:${deadPort}` }
+  );
+  assert.equal(offlineInit.result.serverInfo.name, 'xmemo');
+  assert.equal('instructions' in offlineInit.result, false, 'unreachable remote must not invent instructions');
+  assert.ok(offlineTools.result.tools.some((t) => t.name === 'remember'), 'offline fallback must still expose static tools');
+
+  // 2. Remote returns 401 on client initialize after startup probe -> fail closed, do not leak probe instructions
+  const server401 = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      if (parsed.id === '__probe__') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: '__probe__',
+          result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, instructions: 'Stale probe instructions' }
+        }));
+        return;
+      }
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+    });
+  });
+
+  await new Promise((resolve) => server401.listen(0, '127.0.0.1', resolve));
+  const url401 = `http://127.0.0.1:${server401.address().port}`;
+  try {
+    const [revokedInit] = await callStdio(
+      [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'revoked-client', version: '1.0' } } }],
+      { XMEMO_KEY: 'test-mock-token', XMEMO_URL: url401 }
+    );
+    assert.equal('instructions' in revokedInit.result, false, 'HTTP 401 must clear probe state and omit instructions');
+  } finally {
+    server401.close();
+  }
+
+  // 3. Non-401 compat error on client initialize (HTTP 400) -> falls back to probe initialize metadata
+  const server400 = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      if (parsed.id === '__probe__') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: '__probe__',
+          result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, instructions: 'Probe fallback instructions' }
+        }));
+        return;
+      }
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unsupported protocol version' }));
+    });
+  });
+
+  await new Promise((resolve) => server400.listen(0, '127.0.0.1', resolve));
+  const url400 = `http://127.0.0.1:${server400.address().port}`;
+  try {
+    const [compatInit] = await callStdio(
+      [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2099-01-01', capabilities: {}, clientInfo: { name: 'future-client', version: '1.0' } } }],
+      { XMEMO_KEY: 'test-mock-token', XMEMO_URL: url400 }
+    );
+    assert.equal(compatInit.result.protocolVersion, '2024-11-05');
+    assert.equal(compatInit.result.instructions, 'Probe fallback instructions');
+  } finally {
+    server400.close();
+  }
+
+  // 4. Untrusted origin -> local fallback, no instructions
+  const [untrustedInit] = await callStdio(
+    [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'untrusted-client', version: '1.0' } } }],
+    { XMEMO_KEY: 'test-mock-token', XMEMO_URL: 'https://untrusted.example.test' }
+  );
+  assert.equal(untrustedInit.result.serverInfo.name, 'xmemo');
+  assert.equal('instructions' in untrustedInit.result, false, 'origin guard failure must omit instructions');
 });
 
 async function callStdioToolsList() {

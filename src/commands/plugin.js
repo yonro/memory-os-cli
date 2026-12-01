@@ -453,14 +453,26 @@ async function pluginInstall(args, io) {
     const targetDir = dir
       ? path.resolve(io.cwd ?? process.cwd(), dir)
       : defaultGitDir(plugin, io);
-    const cloneCmd = ['git', 'clone', '--branch', plugin.tag, '--depth', '1', `https://github.com/${plugin.repo}.git`, targetDir];
+    const repoUrl = `https://github.com/${plugin.repo}.git`;
+    const useTagClone = typeof plugin.tag === 'string' && plugin.tag.length > 0;
+    const planCommands = useTagClone
+      ? [['git', 'clone', '--branch', plugin.tag, '--depth', '1', repoUrl, targetDir]]
+      : [
+          ['git', 'init'],
+          ['git', 'remote', 'add', 'origin', repoUrl],
+          ['git', 'fetch', '--depth', '1', 'origin', plugin.commit],
+          ['git', 'checkout', '--detach', 'FETCH_HEAD']
+        ];
+    const displayCommand = useTagClone
+      ? planCommands[0].join(' ')
+      : `git fetch --depth 1 ${repoUrl} ${plugin.commit} (into ${targetDir})`;
     if (!json) {
       writeLine(io.stdout, `Install plan for ${plugin.label}:`);
       writeLine(io.stdout, `  Target directory: ${targetDir}`);
-      writeLine(io.stdout, `  Repository: https://github.com/${plugin.repo}.git`);
-      writeLine(io.stdout, `  Tag: ${plugin.tag}`);
+      writeLine(io.stdout, `  Repository: ${repoUrl}`);
+      writeLine(io.stdout, `  Tag: ${plugin.tag ?? 'n/a (commit-pinned)'}`);
       writeLine(io.stdout, `  Expected commit: ${plugin.commit}`);
-      writeLine(io.stdout, `  Command: ${cloneCmd.join(' ')}`);
+      writeLine(io.stdout, `  Command: ${displayCommand}`);
     }
     if (dryRun) {
       if (json) {
@@ -471,7 +483,8 @@ async function pluginInstall(args, io) {
           targetDir,
           tag: plugin.tag,
           commit: plugin.commit,
-          command: cloneCmd,
+          command: planCommands[0],
+          commands: planCommands,
           executed: false
         }, null, 2));
       } else {
@@ -506,9 +519,28 @@ async function pluginInstall(args, io) {
 
     await fs.mkdir(path.dirname(targetDir), { recursive: true });
 
-    const cloneRes = await execPluginProcess('git', ['clone', '--branch', plugin.tag, '--depth', '1', `https://github.com/${plugin.repo}.git`, targetDir], io);
-    if (cloneRes.code !== 0) {
-      throw new UsageError(`Failed to clone plugin repository: ${cloneRes.stderr || cloneRes.stdout}`);
+    if (useTagClone) {
+      const cloneRes = await execPluginProcess('git', ['clone', '--branch', plugin.tag, '--depth', '1', repoUrl, targetDir], io);
+      if (cloneRes.code !== 0) {
+        throw new UsageError(`Failed to clone plugin repository: ${cloneRes.stderr || cloneRes.stdout}`);
+      }
+    } else {
+      await fs.mkdir(targetDir, { recursive: true });
+      const fetchSteps = [
+        ['init'],
+        ['remote', 'add', 'origin', repoUrl],
+        ['fetch', '--depth', '1', 'origin', plugin.commit],
+        ['checkout', '--detach', 'FETCH_HEAD']
+      ];
+      for (const gitArgs of fetchSteps) {
+        const stepRes = await execPluginProcess('git', gitArgs, io, { cwd: targetDir });
+        if (stepRes.code !== 0) {
+          try {
+            await fs.rm(targetDir, { recursive: true, force: true });
+          } catch {}
+          throw new UsageError(`Failed to fetch pinned plugin commit (${gitArgs.join(' ')}): ${stepRes.stderr || stepRes.stdout}`);
+        }
+      }
     }
 
     const revRes = await execPluginProcess('git', ['rev-parse', 'HEAD'], io, { cwd: targetDir });
@@ -602,11 +634,12 @@ export async function checkPluginStatus(plugin, io) {
     if (foundDir) {
       try {
         const res = await execPluginProcess('git', ['rev-parse', 'HEAD'], io, { cwd: foundDir });
-        if (res.stdout.trim().toLowerCase() === plugin.commit.toLowerCase()) {
+        const actualCommit = res.stdout.trim();
+        if (actualCommit.toLowerCase() === plugin.commit.toLowerCase()) {
           installed = true;
           detail = `verified clone at ${foundDir}`;
         } else {
-          detail = `clone present at ${foundDir}`;
+          detail = `clone present at ${foundDir} (at ${actualCommit.slice(0, 12)}, pinned ${plugin.commit.slice(0, 12)}; reinstall to upgrade)`;
         }
       } catch {
         detail = `directory exists at ${foundDir}`;

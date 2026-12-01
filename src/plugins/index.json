@@ -139,25 +139,25 @@
     "label": "Claude Code XMemo Plugin",
     "repo": "yonro/xmemo-claude-plugin",
     "kind": "git-dir",
-    "version": "1.0.0",
-    "tag": "v1.0.0",
-    "commit": "5d0d2802daaf431eb31b038511f34a00b625ec9f",
+    "version": "1.0.13",
+    "tag": null,
+    "commit": "9f874889bf6fcfa65e79d5df86fe7115d6a3980d",
     "detect": {
       "command": "claude",
       "args": ["--version"]
     },
     "install": [
       "git",
-      "clone",
-      "--branch",
-      "v1.0.0",
+      "fetch",
       "--depth",
       "1",
-      "https://github.com/yonro/xmemo-claude-plugin.git"
+      "https://github.com/yonro/xmemo-claude-plugin.git",
+      "9f874889bf6fcfa65e79d5df86fe7115d6a3980d"
     ],
     "verify": null,
     "loadCommandTemplate": "claude --plugin-dir {targetDir}",
     "docs": "https://github.com/yonro/xmemo-claude-plugin",
+    "note": "pinned to published Anthropic Directory release 1.0.13 (claude-directory@9f874889, hooks removed per Directory policy 2.F); no v1.0.13 Git tag published yet",
     "status": "preview",
     "clientId": "claude-code"
   },
@@ -179,6 +179,7 @@
     ],
     "verify": null,
     "docs": "https://github.com/yonro/xmemo-cursor-plugin",
+    "note": "published tag v1.0.1 stop hook requires Bun; Node.js 1.0.2 (main@07107747) awaits release tag v1.0.2 in yonro/xmemo-cursor-plugin",
     "status": "preview",
     "clientId": "cursor"
   },

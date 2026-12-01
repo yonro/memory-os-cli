@@ -76,6 +76,7 @@ update --id <id> [--content "<new text>"] [--path "<path>"] [--memory-type <type
 ```
 
 Bounded to 512 KiB. Symlinks must resolve to regular files. Missing records return 404; invalid inputs exit code 1 with zero network requests (see [references/command-details.md](references/command-details.md)).
+Via `POST /v1/skill/operations`, omitting `--path` or `--bucket` defaults to `path=memories` and `bucket=private`, whereas hosted MCP and direct REST default `bucket=public` (an account-internal namespace/deduplication key, not public sharing). Pass `--path`, `--bucket`, or `--scope` explicitly when needed.
 
 ### Confirmed Deletion
 
