@@ -183,13 +183,15 @@ test('Plugin Index: all 13 plugins exist with valid schema and pinned commits', 
   assert.ok(!claudePlugin?.install?.includes('v1.0.0'), 'install argv must not reference v1.0.0');
   assert.match(claudePlugin?.note ?? '', /Directory policy 2\.F/i);
 
-  // E2/D6 compliance checks: cursor does not fabricate unpublished v1.0.2 tag and documents Bun dependency + pending tag
+  // E2/D6 compliance checks: cursor pinned to published Node.js v1.0.2 release (no legacy Bun stop hook)
   const cursorPlugin = getPlugin('cursor');
-  assert.equal(cursorPlugin?.version, '1.0.1');
-  assert.equal(cursorPlugin?.tag, 'v1.0.1');
-  assert.equal(cursorPlugin?.commit, '5bc9da0fcf57a0c1847492bbff5bdbe347986cc5');
-  assert.match(cursorPlugin?.note ?? '', /Bun/);
-  assert.match(cursorPlugin?.note ?? '', /v1\.0\.2/);
+  assert.equal(cursorPlugin?.version, '1.0.2');
+  assert.equal(cursorPlugin?.tag, 'v1.0.2');
+  assert.equal(cursorPlugin?.commit, '07107747d371f891724b9dc089bb7e17e6762c54');
+  assert.notEqual(cursorPlugin?.tag, 'v1.0.1', 'must not pin legacy Bun-dependent v1.0.1 tag');
+  assert.notEqual(cursorPlugin?.commit, '5bc9da0fcf57a0c1847492bbff5bdbe347986cc5', 'must not regress to Bun-dependent v1.0.1 commit');
+  assert.match(cursorPlugin?.note ?? '', /Node\.js stop hook/i);
+  assert.match(cursorPlugin?.note ?? '', /no Bun/i);
 
   // Legacy plugins are marked legacy
   assert.equal(getPlugin('xmemo-hermes-plugin')?.status, 'legacy');
@@ -250,11 +252,14 @@ test('plugin info: displays details for valid plugin and rejects invalid IDs / U
   assert.equal(codeGemini, 0);
   assert.match(getStdoutGemini(), /Note:\s+pinned to commit 39e25b185b5157490d1683e4ca8c5c5fb1312a88 via --ref/);
 
-  // Steps displayed for marketplace plugin
+  // Steps and published v1.0.2 pin displayed for marketplace plugin
   const { io: ioCursor, getStdout: getStdoutCursor } = createMockIo();
   const codeCursor = await run(['plugin', 'info', 'cursor'], ioCursor);
   assert.equal(codeCursor, 0);
   const outCursor = getStdoutCursor();
+  assert.match(outCursor, /Version:\s+1\.0\.2/);
+  assert.match(outCursor, /Tag:\s+v1\.0\.2/);
+  assert.match(outCursor, /Commit:\s+07107747d371f891724b9dc089bb7e17e6762c54/);
   assert.match(outCursor, /Installation steps:/);
   assert.match(outCursor, /1\. Open Cursor Settings/);
 
