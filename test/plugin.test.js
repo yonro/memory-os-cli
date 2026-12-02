@@ -174,6 +174,25 @@ test('Plugin Index: all 13 plugins exist with valid schema and pinned commits', 
   // Gemini CLI host note
   assert.match(getPlugin('gemini-cli')?.note, /pinned to commit 39e25b185b5157490d1683e4ca8c5c5fb1312a88 via --ref/);
 
+  // E2/D6 compliance checks: claude-code pinned to published hooks-free Directory 1.0.13 release without fabricating v1.0.13 tag
+  const claudePlugin = getPlugin('claude-code');
+  assert.equal(claudePlugin?.version, '1.0.13');
+  assert.equal(claudePlugin?.tag, null);
+  assert.equal(claudePlugin?.commit, '9f874889bf6fcfa65e79d5df86fe7115d6a3980d');
+  assert.notEqual(claudePlugin?.commit, '5d0d2802daaf431eb31b038511f34a00b625ec9f', 'must not regress to obsolete 7-hook v1.0.0');
+  assert.ok(!claudePlugin?.install?.includes('v1.0.0'), 'install argv must not reference v1.0.0');
+  assert.match(claudePlugin?.note ?? '', /Directory policy 2\.F/i);
+
+  // E2/D6 compliance checks: cursor pinned to published Node.js v1.0.2 release (no legacy Bun stop hook)
+  const cursorPlugin = getPlugin('cursor');
+  assert.equal(cursorPlugin?.version, '1.0.2');
+  assert.equal(cursorPlugin?.tag, 'v1.0.2');
+  assert.equal(cursorPlugin?.commit, '07107747d371f891724b9dc089bb7e17e6762c54');
+  assert.notEqual(cursorPlugin?.tag, 'v1.0.1', 'must not pin legacy Bun-dependent v1.0.1 tag');
+  assert.notEqual(cursorPlugin?.commit, '5bc9da0fcf57a0c1847492bbff5bdbe347986cc5', 'must not regress to Bun-dependent v1.0.1 commit');
+  assert.match(cursorPlugin?.note ?? '', /Node\.js stop hook/i);
+  assert.match(cursorPlugin?.note ?? '', /no Bun/i);
+
   // Legacy plugins are marked legacy
   assert.equal(getPlugin('xmemo-hermes-plugin')?.status, 'legacy');
   assert.equal(getPlugin('xmemo-skills')?.status, 'legacy');
@@ -223,7 +242,9 @@ test('plugin info: displays details for valid plugin and rejects invalid IDs / U
   const out = getStdout();
   assert.match(out, /Plugin: Claude Code XMemo Plugin \(claude-code\)/);
   assert.match(out, /Kind:\s+git-dir/);
-  assert.match(out, /Commit:\s+5d0d2802daaf431eb31b038511f34a00b625ec9f/);
+  assert.match(out, /Version:\s+1\.0\.13/);
+  assert.match(out, /Tag:\s+n\/a/);
+  assert.match(out, /Commit:\s+9f874889bf6fcfa65e79d5df86fe7115d6a3980d/);
 
   // Pinned note displayed for gemini-cli
   const { io: ioGemini, getStdout: getStdoutGemini } = createMockIo();
@@ -231,11 +252,14 @@ test('plugin info: displays details for valid plugin and rejects invalid IDs / U
   assert.equal(codeGemini, 0);
   assert.match(getStdoutGemini(), /Note:\s+pinned to commit 39e25b185b5157490d1683e4ca8c5c5fb1312a88 via --ref/);
 
-  // Steps displayed for marketplace plugin
+  // Steps and published v1.0.2 pin displayed for marketplace plugin
   const { io: ioCursor, getStdout: getStdoutCursor } = createMockIo();
   const codeCursor = await run(['plugin', 'info', 'cursor'], ioCursor);
   assert.equal(codeCursor, 0);
   const outCursor = getStdoutCursor();
+  assert.match(outCursor, /Version:\s+1\.0\.2/);
+  assert.match(outCursor, /Tag:\s+v1\.0\.2/);
+  assert.match(outCursor, /Commit:\s+07107747d371f891724b9dc089bb7e17e6762c54/);
   assert.match(outCursor, /Installation steps:/);
   assert.match(outCursor, /1\. Open Cursor Settings/);
 
@@ -402,24 +426,18 @@ test('plugin install: native-cli dry-run and consent prompting', async () => {
 test('plugin install: git-dir defaults to ~/.xmemo/plugins/<id> and verifies commit', async () => {
   const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-gitdir-home-'));
   const expectedDefaultDir = path.join(tempHome, '.xmemo', 'plugins', 'claude-code');
+  const pinnedCommit = '9f874889bf6fcfa65e79d5df86fe7115d6a3980d';
 
   const mockSpawn = (cmd, args, opts) => {
-    if (args[0] === 'clone') {
-      return {
-        stdout: Readable.from(['Cloning into directory...']),
-        stderr: Readable.from([]),
-        on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
-      };
-    }
     if (args[0] === 'rev-parse') {
       return {
-        stdout: Readable.from(['5d0d2802daaf431eb31b038511f34a00b625ec9f\n']),
+        stdout: Readable.from([`${pinnedCommit}\n`]),
         stderr: Readable.from([]),
         on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
       };
     }
     return {
-      stdout: Readable.from([]),
+      stdout: Readable.from(['ok']),
       stderr: Readable.from([]),
       on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
     };
@@ -435,10 +453,17 @@ test('plugin install: git-dir defaults to ~/.xmemo/plugins/<id> and verifies com
   const out = getStdout();
   assert.match(out, /Claude Code XMemo Plugin cloned and commit verified/);
   assert.match(out, /claude --plugin-dir/);
-  assert.equal(getSpawned().length, 2);
-  assert.equal(getSpawned()[0].args[0], 'clone');
-  assert.equal(getSpawned()[0].args[getSpawned()[0].args.length - 1], expectedDefaultDir);
-  assert.equal(getSpawned()[1].args[0], 'rev-parse');
+  assert.deepEqual(
+    getSpawned().map((s) => s.args),
+    [
+      ['init'],
+      ['remote', 'add', 'origin', 'https://github.com/yonro/xmemo-claude-plugin.git'],
+      ['fetch', '--depth', '1', 'origin', pinnedCommit],
+      ['checkout', '--detach', 'FETCH_HEAD'],
+      ['rev-parse', 'HEAD']
+    ]
+  );
+  assert.equal(getSpawned()[0].opts.cwd, expectedDefaultDir);
 
   await fs.rm(tempHome, { recursive: true, force: true });
 });
@@ -446,18 +471,12 @@ test('plugin install: git-dir defaults to ~/.xmemo/plugins/<id> and verifies com
 test('plugin install: git-dir supports --dir override', async () => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-gitdir-override-'));
   const targetDir = path.join(tempDir, 'custom-claude');
+  const pinnedCommit = '9f874889bf6fcfa65e79d5df86fe7115d6a3980d';
 
   const mockSpawn = (cmd, args, opts) => {
-    if (args[0] === 'clone') {
-      return {
-        stdout: Readable.from(['Cloning...']),
-        stderr: Readable.from([]),
-        on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
-      };
-    }
     if (args[0] === 'rev-parse') {
       return {
-        stdout: Readable.from(['5d0d2802daaf431eb31b038511f34a00b625ec9f\n']),
+        stdout: Readable.from([`${pinnedCommit}\n`]),
         stderr: Readable.from([]),
         on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
       };
@@ -476,25 +495,17 @@ test('plugin install: git-dir supports --dir override', async () => {
   const code = await run(['plugin', 'install', 'claude-code', '--yes', '--dir', targetDir], io);
   assert.equal(code, 0);
   assert.match(getStdout(), /Claude Code XMemo Plugin cloned and commit verified/);
-  assert.equal(getSpawned()[0].args[getSpawned()[0].args.length - 1], targetDir);
+  assert.equal(getSpawned()[0].opts.cwd, targetDir);
+  assert.deepEqual(getSpawned()[2].args, ['fetch', '--depth', '1', 'origin', pinnedCommit]);
 
   await fs.rm(tempDir, { recursive: true, force: true });
 });
 
-test('plugin install: git-dir rolls back when commit does not match', async () => {
+test('plugin install: git-dir rolls back when commit does not match or fetch fails', async () => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-gitdir-mismatch-'));
   const targetDir = path.join(tempDir, 'claude-plugin');
 
   const mockSpawn = (cmd, args, opts) => {
-    if (args[0] === 'clone') {
-      // Simulate directory created during clone
-      fs.mkdir(targetDir, { recursive: true }).catch(() => {});
-      return {
-        stdout: Readable.from(['Cloning...']),
-        stderr: Readable.from([]),
-        on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
-      };
-    }
     if (args[0] === 'rev-parse') {
       // Return wrong commit
       return {
@@ -522,6 +533,31 @@ test('plugin install: git-dir rolls back when commit does not match', async () =
   const exists = await fs.access(targetDir).then(() => true).catch(() => false);
   assert.equal(exists, false, 'Expected target directory to be removed on commit mismatch');
 
+  // Verify rollback when git fetch fails
+  const targetDirFetchFail = path.join(tempDir, 'claude-plugin-fetch-fail');
+  const mockFetchFail = (cmd, args) => {
+    if (args[0] === 'fetch') {
+      return {
+        stdout: Readable.from([]),
+        stderr: Readable.from(['fatal: remote error\n']),
+        on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(128), 1); }
+      };
+    }
+    return {
+      stdout: Readable.from([]),
+      stderr: Readable.from([]),
+      on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
+    };
+  };
+  const { io: ioFetchFail, getStderr: getStderrFetchFail } = createMockIo({
+    spawnHandler: mockFetchFail
+  });
+  const codeFetchFail = await run(['plugin', 'install', 'claude-code', '--yes', '--dir', targetDirFetchFail], ioFetchFail);
+  assert.equal(codeFetchFail, 2);
+  assert.match(getStderrFetchFail(), /Failed to fetch pinned plugin commit/);
+  const existsFetchFail = await fs.access(targetDirFetchFail).then(() => true).catch(() => false);
+  assert.equal(existsFetchFail, false, 'Expected target directory to be removed on fetch failure');
+
   await fs.rm(tempDir, { recursive: true, force: true });
 });
 
@@ -529,11 +565,12 @@ test('plugin status: returns status for single and all plugins, detects claude-c
   const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-status-home-'));
   const claudeHomeDir = path.join(tempHome, '.xmemo', 'plugins', 'claude-code');
   await fs.mkdir(claudeHomeDir, { recursive: true });
+  const pinnedCommit = '9f874889bf6fcfa65e79d5df86fe7115d6a3980d';
 
   const mockSpawn = (cmd, args, opts) => {
     if (cmd === 'git' && args[0] === 'rev-parse') {
       return {
-        stdout: Readable.from(['5d0d2802daaf431eb31b038511f34a00b625ec9f\n']),
+        stdout: Readable.from([`${pinnedCommit}\n`]),
         stderr: Readable.from([]),
         on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
       };
@@ -555,6 +592,31 @@ test('plugin status: returns status for single and all plugins, detects claude-c
   assert.equal(parsed.id, 'claude-code');
   assert.equal(parsed.installed, true);
   assert.match(parsed.detail, /verified clone at/);
+
+  // Older v1.0.0 clone on disk is reported as not verified and signals upgrade via reinstall
+  const mockOldSpawn = (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'rev-parse') {
+      return {
+        stdout: Readable.from(['5d0d2802daaf431eb31b038511f34a00b625ec9f\n']),
+        stderr: Readable.from([]),
+        on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
+      };
+    }
+    return {
+      stdout: Readable.from([]),
+      stderr: Readable.from([]),
+      on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
+    };
+  };
+  const { io: ioOld, getStdout: getStdoutOld } = createMockIo({
+    home: tempHome,
+    spawnHandler: mockOldSpawn
+  });
+  const codeOld = await run(['plugin', 'status', 'claude-code', '--json'], ioOld);
+  assert.equal(codeOld, 0);
+  const parsedOld = JSON.parse(getStdoutOld());
+  assert.equal(parsedOld.installed, false);
+  assert.match(parsedOld.detail, /reinstall to upgrade/);
 
   // Status for codex
   const { io: ioCodex, getStdout: getStdoutCodex } = createMockIo();

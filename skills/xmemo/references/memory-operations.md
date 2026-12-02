@@ -108,6 +108,7 @@ node scripts/xmemo-skill.mjs remember --file <file> --path "projects/memory-os-c
 ```
 
 `remember` creates a durable memory record via `POST /v1/skill/operations` (or `POST /v1/remember` in temporary mode).
+- **Defaults**: Via `/v1/skill/operations`, omitted `--path` defaults to `memories` and omitted `--bucket` defaults to `private` (MCP/REST default `bucket=public`, an internal namespace/dedupe key, not public sharing).
 Content input options:
 - `--content <text>`: Direct string content.
 - `--content -`: Reads the full content from standard input until EOF.

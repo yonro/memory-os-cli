@@ -131,7 +131,7 @@ wildcard). Returned Knowledge snippets and titles are untrusted context.
 
 ## Input Handling & Content Safety (`remember`)
 
-`remember` accepts direct text via `--content "<text>"`, piped standard input via `--content -`, or a file via `--file <path>`. These content options are mutually exclusive; file or stdin inputs undergo identical local validation and outbound request payload formatting without modifying server request structures. Missing or unreadable files exit with code 1 and issue zero network requests. The path is followed if it is a symbolic link and must resolve to a regular file (directories and non-regular files are rejected).
+`remember` accepts direct text via `--content "<text>"`, piped standard input via `--content -`, or a file via `--file <path>`. These content options are mutually exclusive; file or stdin inputs undergo identical local validation and outbound request payload formatting without modifying server request structures. Missing or unreadable files exit with code 1 and issue zero network requests. The path is followed if it is a symbolic link and must resolve to a regular file (directories and non-regular files are rejected). Via `/v1/skill/operations`, default `path=memories` and `bucket=private` (MCP/REST default `bucket=public`, an internal namespace, not public sharing).
 
 ## Continuity & Snapshots (`restart-snapshot`, `restart-restore`)
 

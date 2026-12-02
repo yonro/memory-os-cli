@@ -844,3 +844,21 @@ test('skills/xmemo markdown documentation contains zero internal or scanner-orie
   assert.deepEqual(violations, [], `Prohibited wording found in skill markdown files: ${JSON.stringify(violations, null, 2)}`);
 });
 
+test('SKILL.md and references document /v1/skill/operations remember defaults vs MCP/REST bucket=public', async () => {
+  const skill = (await readFile(path.join(repoRoot, 'skills/xmemo/SKILL.md'), 'utf8')).replace(/\r\n/g, '\n');
+  const memoryOps = (await readFile(path.join(repoRoot, 'skills/xmemo/references/memory-operations.md'), 'utf8')).replace(/\r\n/g, '\n');
+  const cmdDetails = (await readFile(path.join(repoRoot, 'skills/xmemo/references/command-details.md'), 'utf8')).replace(/\r\n/g, '\n');
+
+  for (const [label, text] of [
+    ['SKILL.md', skill],
+    ['references/memory-operations.md', memoryOps],
+    ['references/command-details.md', cmdDetails],
+  ]) {
+    assert.match(text, /\/v1\/skill\/operations/, `${label} must cite /v1/skill/operations`);
+    assert.match(text, /memories/, `${label} must document default path=memories`);
+    assert.match(text, /private/, `${label} must document default bucket=private`);
+    assert.match(text, /bucket=public/, `${label} must contrast MCP/REST default bucket=public`);
+    assert.match(text, /not public sharing/i, `${label} must clarify bucket=public is not public sharing`);
+  }
+});
+
