@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { hasFlag } from '../core/args.js';
 import { COMMAND_NAME } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
+import { userHome } from '../core/runtime.js';
 import { credentialsPath } from '../network/auth.js';
 import {
   credentialStatusCommand,
@@ -64,10 +66,16 @@ export async function accountLogout(args, io) {
   const yes = hasFlag(args, '--yes') || hasFlag(args, '-y');
   const isJson = hasFlag(args, '--json');
   const dryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
-  const credPath = credentialsPath(io.env);
+  const primaryCredPath = credentialsPath(io.env);
+  const allowSkillFallback = !io.env?.XMEMO_CONFIG_HOME && !io.env?.MEMORY_OS_CONFIG_HOME;
+  const skillFallbackPath = allowSkillFallback ? path.join(userHome(io.env ?? process.env), '.xmemo', 'skill-credentials.json') : null;
 
-  const stat = await fs.stat(credPath).catch(() => null);
-  const exists = Boolean(stat && stat.isFile());
+  const primaryStat = await fs.stat(primaryCredPath).catch(() => null);
+  const primaryExists = Boolean(primaryStat && primaryStat.isFile());
+  const fallbackStat = skillFallbackPath ? await fs.stat(skillFallbackPath).catch(() => null) : null;
+  const fallbackExists = Boolean(fallbackStat && fallbackStat.isFile());
+  const credPath = !primaryExists && fallbackExists ? skillFallbackPath : primaryCredPath;
+  const exists = primaryExists || fallbackExists;
 
   if (dryRun) {
     if (isJson) {
@@ -145,6 +153,9 @@ export async function accountLogout(args, io) {
   }
 
   await fs.rm(credPath, { force: true });
+  if (primaryExists && fallbackExists && skillFallbackPath && skillFallbackPath !== credPath) {
+    await fs.rm(skillFallbackPath, { force: true });
+  }
 
   if (isJson) {
     writeLine(io.stdout, JSON.stringify({

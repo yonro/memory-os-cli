@@ -4,6 +4,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 import {
   API_KEY_ENV_VAR,
@@ -18,7 +19,8 @@ export const SECRET_ENV_VARS = Object.freeze([
   API_KEY_ENV_VAR,
   LEGACY_TOKEN_ENV_VAR,
   'XMEMO_TOKEN',
-  'XMEMO_API_KEY'
+  'XMEMO_API_KEY',
+  'XMEMO_PROXY_TOKEN'
 ]);
 
 export function sanitizeSubprocessEnv(env = process.env) {
@@ -53,8 +55,9 @@ export function resolveWindowsCommand(command, args, env = process.env) {
   const lowerCmd = path.basename(command).toLowerCase();
   if (lowerCmd === 'npm' || lowerCmd === 'npm.cmd') {
     const nodeDir = path.dirname(process.execPath);
+    const npmExecPath = env?.npm_execpath && /\.(?:c|m)?js$/i.test(env.npm_execpath) ? env.npm_execpath : null;
     const candidates = [
-      env?.npm_execpath,
+      npmExecPath,
       path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
       path.join(nodeDir, '..', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
       env?.APPDATA ? path.join(env.APPDATA, 'npm', 'node_modules', 'npm', 'bin', 'npm-cli.js') : null,
@@ -102,11 +105,11 @@ export function resolveWindowsCommand(command, args, env = process.env) {
   if (ext === '.cmd' || ext === '.bat') {
     const quoteCmdArg = (val) => {
       const s = String(val);
-      if (s.length > 0 && !/[\s"&|<>^()%!]/.test(s)) return s;
-      const escaped = s
-        .replace(/(\\*)"/g, '$1$1\\"')
-        .replace(/(\\+)$/, '$1$1')
-        .replace(/%/g, '%%');
+      if (/["&|<>^()%!]/.test(s)) {
+        throw new UsageError('Refusing unsafe shell metacharacters in Windows batch command argument.');
+      }
+      if (s.length > 0 && !/\s/.test(s)) return s;
+      const escaped = s.replace(/(\\+)$/, '$1$1');
       return `"${escaped}"`;
     };
     const comspec = env?.ComSpec || process.env.ComSpec || 'cmd.exe';
@@ -153,22 +156,34 @@ export async function spawnSafeProcess(command, args, io = {}, { stream = false,
     }
     let stdout = '';
     let stderr = '';
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
     child.stdout?.on('data', (chunk) => {
-      const text = String(chunk);
+      const text = typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
       stdout += text;
-      if (stream) {
+      if (stream && text) {
         io?.stdout?.write?.(text);
       }
     });
     child.stderr?.on('data', (chunk) => {
-      const text = String(chunk);
+      const text = typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
       stderr += text;
-      if (stream) {
+      if (stream && text) {
         io?.stderr?.write?.(text);
       }
     });
     child.on('error', reject);
     child.on('close', (code) => {
+      const outTail = stdoutDecoder.end();
+      const errTail = stderrDecoder.end();
+      if (outTail) {
+        stdout += outTail;
+        if (stream) io?.stdout?.write?.(outTail);
+      }
+      if (errTail) {
+        stderr += errTail;
+        if (stream) io?.stderr?.write?.(errTail);
+      }
       resolve({ code: code ?? 0, stdout, stderr });
     });
   });
@@ -183,7 +198,14 @@ export async function atomicWriteFile(filePath, content, { mode = 0o600, rejectS
   if (followSymlink) {
     try {
       resolved = await fs.realpath(resolved);
-    } catch {}
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        const lstat = await fs.lstat(resolved).catch(() => null);
+        if (lstat?.isSymbolicLink()) {
+          throw new UsageError(`Refusing to write through broken symbolic link: ${filePath}`);
+        }
+      }
+    }
   }
   const parentDir = path.dirname(resolved);
   await fs.mkdir(parentDir, { recursive: true, mode: 0o700 });
@@ -191,7 +213,7 @@ export async function atomicWriteFile(filePath, content, { mode = 0o600, rejectS
   let targetMode = mode;
   try {
     const existingStat = await fs.lstat(resolved);
-    if (existingStat.isSymbolicLink() && rejectSymlink && !followSymlink) {
+    if (existingStat.isSymbolicLink() && (rejectSymlink || !followSymlink)) {
       throw new UsageError(`Refusing to overwrite symbolic link: ${filePath}`);
     }
     if (preserveExistingMode && typeof existingStat.mode === 'number') {
@@ -415,7 +437,11 @@ export function unescapeTomlString(value) {
     if (seq === 'f') return '\f';
     if (seq === 'r') return '\r';
     if (seq.startsWith('u') || seq.startsWith('U')) {
-      return String.fromCodePoint(Number.parseInt(seq.slice(1), 16));
+      const cp = Number.parseInt(seq.slice(1), 16);
+      if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        throw new UsageError(`Invalid Unicode scalar escape \\${seq} in TOML string.`);
+      }
+      return String.fromCodePoint(cp);
     }
     return seq;
   });
@@ -436,6 +462,42 @@ export function userHome(env = process.env, platform = process.platform) {
   return env?.HOME || env?.USERPROFILE || os.homedir();
 }
 
+export function normalizeComparePath(filePath, platform = process.platform) {
+  const resolved = path.resolve(filePath);
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export async function assertRealAncestorWithinRoot(targetPath, rootDir, label = 'target path') {
+  let realRoot = path.resolve(rootDir);
+  try {
+    realRoot = await fs.realpath(realRoot);
+  } catch {}
+  const normRoot = normalizeComparePath(realRoot);
+
+  let probe = path.resolve(targetPath);
+  const tailSegments = [];
+  while (true) {
+    try {
+      const realProbe = await fs.realpath(probe);
+      const effectiveTarget = tailSegments.length > 0
+        ? path.join(realProbe, ...tailSegments.reverse())
+        : realProbe;
+      const normEffective = normalizeComparePath(effectiveTarget);
+      if (normEffective !== normRoot && !normEffective.startsWith(normRoot + path.sep)) {
+        throw new UsageError(`Refusing ${label} outside workspace via symbolic link: ${targetPath}`);
+      }
+      return effectiveTarget;
+    } catch (error) {
+      if (error instanceof UsageError) throw error;
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      tailSegments.push(path.basename(probe));
+      probe = parent;
+    }
+  }
+  return path.resolve(targetPath);
+}
+
 export function isRepo(cwd, env = process.env, markerDir = null) {
   if (!cwd) return false;
   let resolvedCwd = path.resolve(cwd);
@@ -446,7 +508,7 @@ export function isRepo(cwd, env = process.env, markerDir = null) {
   try {
     resolvedHome = realpathSync(resolvedHome);
   } catch {}
-  if (resolvedCwd === resolvedHome) {
+  if (normalizeComparePath(resolvedCwd) === normalizeComparePath(resolvedHome)) {
     return existsSync(path.join(cwd, '.git'));
   }
   if (markerDir && existsSync(path.join(cwd, markerDir))) {

@@ -35,7 +35,7 @@ export async function uninstallCommand(args, io) {
     return writeUninstallHelp(io);
   }
 
-  const positionalCandidate = args[0] && !args[0].startsWith('--') && args[0] !== 'help' ? args[0] : null;
+  const positionalCandidate = args[0] && !args[0].startsWith('-') && args[0] !== 'help' ? args[0] : null;
   const optionArgs = positionalCandidate ? args.slice(1) : args;
   const uninstallAll = hasFlag(optionArgs, '--all');
   const outputJson = hasFlag(optionArgs, '--json');

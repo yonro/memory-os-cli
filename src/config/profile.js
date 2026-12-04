@@ -17,7 +17,7 @@ import {
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
-import { atomicWriteFile, isRepo, readTextIfExists, userHome } from '../core/runtime.js';
+import { assertRealAncestorWithinRoot, atomicWriteFile, isRepo, normalizeComparePath, readTextIfExists, userHome } from '../core/runtime.js';
 import {
   getClient,
   supportedProfileClientIds as registrySupportedProfileClientIds
@@ -79,10 +79,10 @@ function memoryBehaviorProfile(clientId) {
 
 export function isHomeProfileTarget(targetPath, env = process.env, options = {}) {
   const home = userHome(env);
-  const resolvedTarget = path.resolve(targetPath);
-  const resolvedHome = path.resolve(home);
+  const resolvedTarget = normalizeComparePath(targetPath);
+  const resolvedHome = normalizeComparePath(home);
   const cwd = options.cwd ?? env.CWD ?? process.cwd();
-  const resolvedCwd = path.resolve(cwd);
+  const resolvedCwd = normalizeComparePath(cwd);
 
   const config = options.clientId ? profileClientConfig(options.clientId) : null;
   const markerDir = config?.markerDir ?? (config?.setupAlias ? `.${config.setupAlias}` : null);
@@ -439,6 +439,12 @@ export async function profileInstallResult(clientId, targetPath, options = {}) {
   const removedDuplicatesCount = Math.max(0, sections.length - 1);
 
   if (write && changed) {
+    const cwd = options.cwd ?? options.env?.CWD ?? process.cwd();
+    const normTarget = normalizeComparePath(resolvedTarget);
+    const normCwd = normalizeComparePath(cwd);
+    if (normTarget === normCwd || normTarget.startsWith(normCwd + path.sep)) {
+      await assertRealAncestorWithinRoot(resolvedTarget, cwd, 'profile target');
+    }
     const existingLstat = await fs.lstat(resolvedTarget).catch(() => null);
     if (existingLstat?.isSymbolicLink()) {
       throw new UsageError(`Refusing to overwrite symbolic link profile target: ${resolvedTarget}`);
@@ -533,6 +539,12 @@ export async function profileUninstallResult(clientId, targetPath, options = {})
     }
     changed = nextText !== existing;
     if (write && changed) {
+      const cwd = options.cwd ?? options.env?.CWD ?? process.cwd();
+      const normTarget = normalizeComparePath(resolvedTarget);
+      const normCwd = normalizeComparePath(cwd);
+      if (normTarget === normCwd || normTarget.startsWith(normCwd + path.sep)) {
+        await assertRealAncestorWithinRoot(resolvedTarget, cwd, 'profile target');
+      }
       await atomicWriteFile(resolvedTarget, nextText, { mode: 0o644, preserveExistingMode: true, rejectSymlink: true });
     }
   }

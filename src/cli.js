@@ -58,7 +58,8 @@ export async function run(args, io = defaultIo()) {
     }
 
     if (command === 'help') {
-      const nonFlagArgs = args.slice(1).filter((a) => a && !a.startsWith('-'));
+      const subArgs = optionsBeforeTerminator(args.slice(1));
+      const nonFlagArgs = subArgs.filter((a) => a && !a.startsWith('-'));
       if (nonFlagArgs.length === 0 || nonFlagArgs[0] === 'help') {
         if (hasFlag(args, '--json')) {
           writeHelpJson(io);
@@ -67,10 +68,8 @@ export async function run(args, io = defaultIo()) {
         writeHelp(io);
         return 0;
       }
-      if (hasFlag(args, '--json')) {
-        return await run([...args.slice(1).filter((a) => a !== 'help'), '--json'], io);
-      }
-      return await run([...args.slice(1).filter((a) => a !== 'help'), '--help'], io);
+      const forwarded = subArgs.filter((a) => a !== 'help' && a !== '--help' && a !== '-h' && a !== '--json');
+      return await run([...forwarded, '--help', ...(hasFlag(args, '--json') ? ['--json'] : [])], io);
     }
 
     if (command === '--version' || command === '-v' || command === 'version') {
@@ -200,8 +199,20 @@ export async function run(args, io = defaultIo()) {
     throw new UsageError(`Unknown command: ${command}`);
   } catch (error) {
     if (hasFlag(args, '--json')) {
-      const commandParts = optionsBeforeTerminator(args).filter((a) => a && !a.startsWith('-')).slice(0, 2);
-      const commandName = commandParts.join('.') || 'command';
+      const leading = [];
+      for (const token of optionsBeforeTerminator(args)) {
+        if (token.startsWith('-')) {
+          if (token === '--json') continue;
+          break;
+        }
+        if (/^[a-z][a-z0-9-]*$/.test(token)) {
+          leading.push(token);
+        } else {
+          break;
+        }
+        if (leading.length === 2) break;
+      }
+      const commandName = leading.join('.') || 'command';
       writeFailure(io, commandName, error);
       if (error instanceof UsageError) {
         writeLine(io.stderr, `Error: ${error.message}`);

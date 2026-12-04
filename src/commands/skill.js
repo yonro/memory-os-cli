@@ -10,7 +10,7 @@ import { hasFlag, optionValue } from '../core/args.js';
 import { CLI_VERSION, COMMAND_NAME } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
-import { sanitizeSubprocessEnv, spawnSafeProcess, userHome } from '../core/runtime.js';
+import { assertRealAncestorWithinRoot, sanitizeSubprocessEnv, spawnSafeProcess, userHome } from '../core/runtime.js';
 import {
   PINNED_SKILL_VERSION,
   PINNED_SKILL_INTEGRITY,
@@ -67,17 +67,17 @@ export function verifyTarballIntegrity(tarballBufferOrPath, expectedIntegrity = 
 
 export async function isXMemoSkillDirectory(targetDir) {
   try {
-    const stat = await fs.stat(targetDir).catch(() => null);
-    if (!stat || !stat.isDirectory()) return false;
+    const stat = await fs.lstat(targetDir).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
     const base = path.basename(targetDir);
-    if (base !== 'xmemo-memory' && base !== 'xmemo-skill') {
+    if (base !== 'xmemo-memory' && base !== 'xmemo-skill' && base !== 'xmemo') {
       return false;
     }
     const skillMdPath = path.join(targetDir, 'SKILL.md');
     const skillScriptPath = path.join(targetDir, 'scripts', 'xmemo-skill.mjs');
     const [hasScript, hasMd] = await Promise.all([
-      fs.stat(skillScriptPath).then((s) => s.isFile()).catch(() => false),
-      fs.stat(skillMdPath).then((s) => s.isFile()).catch(() => false)
+      fs.lstat(skillScriptPath).then((s) => !s.isSymbolicLink() && s.isFile()).catch(() => false),
+      fs.lstat(skillMdPath).then((s) => !s.isSymbolicLink() && s.isFile()).catch(() => false)
     ]);
     if (!hasScript && !hasMd) return false;
     if (hasMd) {
@@ -685,9 +685,16 @@ async function clientSkillInstall(options, cwd, io) {
     }
   }
 
-  // Pre-install checks: existing directories and versions
+  // Pre-install checks: target safety, existing directories, and versions
   for (const t of targets) {
-    const stat = await fs.stat(t.target).catch(() => null);
+    await assertSafeSkillDirectoryTarget(t.target, cwd, io.env, options.force);
+    if (options.project) {
+      await assertRealAncestorWithinRoot(t.target, cwd, 'project skill directory');
+    }
+    const stat = await fs.lstat(t.target).catch(() => null);
+    if (stat?.isSymbolicLink()) {
+      throw new UsageError(`Refusing symbolic link skill target: "${t.target}"`);
+    }
     if (stat) {
       t.exists = true;
       t.existingVersion = await extractSkillVersionFromDirectory(t.target);
@@ -781,7 +788,7 @@ async function clientSkillInstall(options, cwd, io) {
         command = process.execPath;
         baseCmdArgs = [fromInfo.binPath, 'install'];
       } else {
-        const npmRunner = resolveNpmRunner();
+        const npmRunner = resolveNpmRunner(io.env);
         if (!npmRunner) {
           throw new UsageError('npm is not installed or not available on PATH. Use --from <dir|tgz> to install offline.');
         }
@@ -791,7 +798,7 @@ async function clientSkillInstall(options, cwd, io) {
     } else {
       sourceType = 'npm';
       networkUsed = true;
-      const npmRunner = resolveNpmRunner();
+      const npmRunner = resolveNpmRunner(io.env);
       if (!npmRunner) {
         throw new UsageError('npm is not installed or not available on PATH. Use --from <dir|tgz> to install offline.');
       }
@@ -1194,8 +1201,15 @@ export async function skillRemove(args, io) {
   }
 
   const targetPath = path.resolve(client.skillDir(io.env, { project, cwd }));
+  await assertSafeSkillDirectoryTarget(targetPath, cwd, io.env, false);
+  if (project) {
+    await assertRealAncestorWithinRoot(targetPath, cwd, 'project skill directory');
+  }
 
-  const stat = await fs.stat(targetPath).catch(() => null);
+  const stat = await fs.lstat(targetPath).catch(() => null);
+  if (stat?.isSymbolicLink()) {
+    throw new UsageError(`Refusing to remove symbolic link skill target: "${targetPath}"`);
+  }
   if (!stat || !stat.isDirectory()) {
     if (isJson) {
       writeLine(io.stdout, JSON.stringify({
@@ -1276,7 +1290,7 @@ export async function skillRemove(args, io) {
 }
 
 function parseInstallOptions(args) {
-  const flags = new Set(['--dry-run', '--force', '--json', '--yes', '--project', '--global', '--all']);
+  const flags = new Set(['--dry-run', '--preview', '--force', '--json', '--yes', '-y', '--project', '--global', '--all']);
   const optionsWithValues = ['--client', '--dir', '--target', '--version', '--from', '--integrity'];
   const seen = new Set();
   let client = null;
@@ -1287,6 +1301,21 @@ function parseInstallOptions(args) {
 
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
+    if (token === '--') break;
+    const eqIdx = token.startsWith('--') ? token.indexOf('=') : -1;
+    if (eqIdx !== -1) {
+      const flagName = token.slice(0, eqIdx);
+      if (!optionsWithValues.includes(flagName)) throw new UsageError(`Unknown skill install option: ${flagName}`);
+      if (seen.has(flagName)) throw new UsageError(`Duplicate option: ${flagName}.`);
+      const val = optionValue(args, flagName);
+      if (flagName === '--client') client = val;
+      if (flagName === '--dir' || flagName === '--target') dir = val;
+      if (flagName === '--version') version = val;
+      if (flagName === '--from') from = val;
+      if (flagName === '--integrity') integrity = val;
+      seen.add(flagName);
+      continue;
+    }
     if (optionsWithValues.includes(token)) {
       if (seen.has(token)) throw new UsageError(`Duplicate option: ${token}.`);
       const val = optionValue(args, token);
@@ -1321,9 +1350,9 @@ function parseInstallOptions(args) {
     project: hasFlag(args, '--project'),
     global: hasFlag(args, '--global'),
     all: hasFlag(args, '--all'),
-    dryRun: hasFlag(args, '--dry-run'),
+    dryRun: hasFlag(args, '--dry-run') || hasFlag(args, '--preview'),
     force: hasFlag(args, '--force'),
-    yes: hasFlag(args, '--yes'),
+    yes: hasFlag(args, '--yes') || hasFlag(args, '-y'),
     json: hasFlag(args, '--json')
   };
 }

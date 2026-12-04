@@ -59,13 +59,16 @@ export async function openBrowser(url, io = {}) {
     return await io.openBrowser(parsed.toString());
   }
   const safeUrl = parsed.toString();
+  let child;
   if (process.platform === 'win32') {
-    spawn('rundll32', ['url.dll,FileProtocolHandler', safeUrl], { detached: true, stdio: 'ignore', shell: false }).unref();
+    child = spawn('rundll32', ['url.dll,FileProtocolHandler', safeUrl], { detached: true, stdio: 'ignore', shell: false });
   } else if (process.platform === 'darwin') {
-    spawn('open', [safeUrl], { detached: true, stdio: 'ignore', shell: false }).unref();
+    child = spawn('open', [safeUrl], { detached: true, stdio: 'ignore', shell: false });
   } else {
-    spawn('xdg-open', [safeUrl], { detached: true, stdio: 'ignore', shell: false }).unref();
+    child = spawn('xdg-open', [safeUrl], { detached: true, stdio: 'ignore', shell: false });
   }
+  child.on('error', () => {});
+  child.unref();
 }
 
 async function execPluginProcess(command, args, io, options = {}) {
@@ -246,6 +249,9 @@ async function pluginInstall(args, io) {
     if (plugin.requiresProfile) {
       if (!profile) {
         throw new UsageError(`${plugin.id} requires --profile <name> (e.g. xmemo plugin install ${plugin.id} --profile <name>).`);
+      }
+      if (!/^[A-Za-z0-9._-]+$/.test(profile)) {
+        throw new UsageError(`Invalid --profile "${profile}". Only alphanumeric characters, '.', '_', and '-' are allowed.`);
       }
       installCmd = plugin.install.map((a) => (a === '<profile>' ? profile : a));
       if (force) installCmd.push('--force');
@@ -567,8 +573,11 @@ export async function checkPluginStatus(plugin, io) {
     }
     if (!installed && plugin.fallbackVerify?.command) {
       const fallbackPkg = plugin.fallbackVerify.args?.[plugin.fallbackVerify.args.length - 1] ?? 'fallback';
+      const fallbackCmd = plugin.fallbackVerify.command === 'python'
+        ? (io.env?.PYTHON_BIN ?? (process.platform === 'win32' ? 'python' : 'python3'))
+        : plugin.fallbackVerify.command;
       try {
-        const fRes = await execPluginProcess(plugin.fallbackVerify.command, plugin.fallbackVerify.args ?? [], io);
+        const fRes = await execPluginProcess(fallbackCmd, plugin.fallbackVerify.args ?? [], io);
         const matches = !plugin.fallbackVerify.match || (fRes.stdout && fRes.stdout.includes(plugin.fallbackVerify.match));
         if (fRes.code === 0 && matches) {
           installed = true;
@@ -686,10 +695,28 @@ async function pluginRemove(args, io) {
   }
 
   if (plugin.kind === 'git-dir') {
+    const cwd = path.resolve(io.cwd ?? process.cwd());
     const targetDir = dir
-      ? path.resolve(io.cwd ?? process.cwd(), dir)
+      ? path.resolve(cwd, dir)
       : defaultGitDir(plugin, io);
-    const exists = existsSync(targetDir);
+    const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+    const normTarget = norm(targetDir);
+    const normRoot = norm(path.parse(targetDir).root);
+    const normHome = norm(userHome(io.env ?? process.env));
+    const normCwd = norm(cwd);
+    if (
+      normTarget === normRoot
+      || normTarget === normHome
+      || normTarget === normCwd
+      || normCwd.startsWith(normTarget + path.sep)
+    ) {
+      throw new UsageError(`Refusing unsafe plugin removal target: "${targetDir}"`);
+    }
+    const targetLstat = await fs.lstat(targetDir).catch(() => null);
+    if (targetLstat?.isSymbolicLink()) {
+      throw new UsageError(`Refusing to remove symbolic link plugin target: "${targetDir}"`);
+    }
+    const exists = Boolean(targetLstat && targetLstat.isDirectory());
     if (dryRun) {
       if (json) {
         writeLine(io.stdout, JSON.stringify({
@@ -718,6 +745,13 @@ async function pluginRemove(args, io) {
     const gitMarker = existsSync(path.join(targetDir, '.git'));
     if (!gitMarker) {
       throw new UsageError(`Refusing to remove "${targetDir}": not a git plugin clone.`);
+    }
+    const isDefaultPluginDir = normTarget === norm(defaultGitDir(plugin, io));
+    if (!isDefaultPluginDir && plugin.repo) {
+      const gitConfigText = await fs.readFile(path.join(targetDir, '.git', 'config'), 'utf8').catch(() => '');
+      if (!gitConfigText || !gitConfigText.toLowerCase().includes(plugin.repo.toLowerCase())) {
+        throw new UsageError(`Refusing to remove "${targetDir}": directory is not a verified ${plugin.repo} plugin clone.`);
+      }
     }
     if (!yes) {
       if (json) {

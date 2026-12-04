@@ -214,7 +214,10 @@ async function applyDream(args, io, context) {
   if (!runId || !itemId || !fromPath) throw new UsageError('dream apply requires <run-id>, --item, and --from <view.json>.');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   const receipt = await readAndValidateReceipt(fromPath, { baseUrl: context.baseUrl, resource: `dream-run:${runId}`, scope: teamId ?? 'personal' });
-  if (!receipt.displayedRevision || !receipt.settingsVersion) throw new UsageError('Dream read receipt lacks run/settings versions; run dream show again.');
+  const parsedSettingsVersion = Number(receipt.settingsVersion);
+  if (!receipt.displayedRevision || receipt.settingsVersion === null || receipt.settingsVersion === undefined || !Number.isSafeInteger(parsedSettingsVersion) || parsedSettingsVersion < 0) {
+    throw new UsageError('Dream read receipt lacks run/settings versions; run dream show again.');
+  }
   if (!Array.isArray(receipt.candidateItemIds) || !receipt.candidateItemIds.includes(String(itemId))) {
     throw new UsageError('The selected Dream item was not present in the reviewed run; run dream show again.');
   }

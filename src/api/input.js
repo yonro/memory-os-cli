@@ -59,7 +59,9 @@ export function optionalBooleanInput(input, key) {
 
 export function assertKnownOptions(args, allowed) {
   const allowedSet = new Set([...allowed, '--deadline']);
-  const optionsWithValue = new Set(allowed.filter((option) => !['--services', '--json', '--yes', '--wait', '--publish', '--draft', '--include-knowledge', '--prefer-working', '--allow-legacy-credential', '--preview', '--apply', '--dry-run', '--expand-documents', '--all', '--exact-path'].includes(option)));
+  const booleanOnlyFlags = new Set(['--json', '--yes', '--wait', '--publish', '--draft', '--include-knowledge', '--prefer-working', '--allow-legacy-credential', '--preview', '--apply', '--dry-run', '--expand-documents', '--all', '--exact-path']);
+  const optionalValueFlags = new Set(['--services']);
+  const optionsWithValue = new Set([...allowedSet].filter((option) => !booleanOnlyFlags.has(option) && !optionalValueFlags.has(option)));
   const seen = new Set();
   let endOfOptions = false;
   for (let index = 0; index < args.length; index += 1) {
@@ -75,7 +77,7 @@ export function assertKnownOptions(args, allowed) {
     if (eqIdx !== -1) {
       const flagName = token.slice(0, eqIdx);
       if (!allowedSet.has(flagName)) throw new UsageError(`Unsupported option: ${flagName}.`);
-      if (!optionsWithValue.has(flagName)) throw new UsageError(`Option ${flagName} does not take a value.`);
+      if (!optionsWithValue.has(flagName) && !optionalValueFlags.has(flagName)) throw new UsageError(`Option ${flagName} does not take a value.`);
       if (seen.has(flagName)) throw new UsageError(`Duplicate option: ${flagName}.`);
       seen.add(flagName);
       optionValue(args, flagName);

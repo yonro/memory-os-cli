@@ -87,13 +87,14 @@ export async function loginCommand(args, io) {
   const loginTimeoutMs = loginTimeoutOption
     ? parsePositiveInteger(loginTimeoutOption, '--timeout-ms')
     : Math.max(1000, start.expiresIn * 1000);
-  if (!outputJson) {
-    writeLine(io.stdout, `${PRODUCT_NAME} device login`);
-    writeLine(io.stdout, `Open: ${sanitizeTerminalText(start.verificationUriComplete ?? start.verificationUri, 2000)}`);
+  const promptStream = outputJson ? io.stderr : io.stdout;
+  if (promptStream) {
+    writeLine(promptStream, `${PRODUCT_NAME} device login`);
+    writeLine(promptStream, `Open: ${sanitizeTerminalText(start.verificationUriComplete ?? start.verificationUri, 2000)}`);
     if (start.userCode) {
-      writeLine(io.stdout, `Code: ${sanitizeTerminalText(start.userCode, 128)}`);
+      writeLine(promptStream, `Code: ${sanitizeTerminalText(start.userCode, 128)}`);
     }
-    writeLine(io.stdout, 'Waiting for authorization...');
+    writeLine(promptStream, 'Waiting for authorization...');
   }
 
   const token = await pollDeviceLogin(baseUrl, start, loginTimeoutMs, httpTimeoutMs, io, { pollOnce });
