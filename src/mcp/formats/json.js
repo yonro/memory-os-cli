@@ -1,6 +1,3 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-
 import {
   AGENT_INSTANCE_ENV_VAR,
   AGENT_ID_HEADER,
@@ -10,7 +7,8 @@ import {
 } from '../../core/constants.js';
 import { UsageError } from '../../core/errors.js';
 import {
-  bestEffortChmod,
+  atomicWriteFile,
+  isDeepEqual,
   isPlainObject,
   parseJsonConfig,
   readTextIfExists
@@ -18,96 +16,17 @@ import {
 import { envReferenceIdentity } from '../identity/device.js';
 import { existingJsonMcpServerName, knownMcpServerNames } from '../core/names.js';
 
-export const JSON_MCP_CLIENT_DEFINITIONS = Object.freeze([
-  httpClientDefinition('cursor', 'Cursor', 'defaultCursorConfigPath', { urlKey: 'url', authentication: 'env-bearer' }),
-  httpClientDefinition('gemini-cli', 'Gemini CLI', 'defaultGeminiConfigPath', { urlKey: 'httpUrl', authentication: 'oauth' }),
-  httpClientDefinition('antigravity', 'Antigravity', 'defaultAntigravityConfigPath', { urlKey: 'serverUrl', authentication: 'oauth' }),
-  httpClientDefinition('antigravity-ide', 'Antigravity IDE', 'defaultAntigravityIdeConfigPath', { urlKey: 'serverUrl', authentication: 'oauth', defaultIdentityId: 'antigravity' }),
-  httpClientDefinition('antigravity2', 'Antigravity 2.0', 'defaultAntigravity2ConfigPath', { urlKey: 'serverUrl', authentication: 'oauth', defaultIdentityId: 'antigravity' }),
-  httpClientDefinition('antigravity-cli', 'Antigravity CLI', 'defaultAntigravityCliConfigPath', { urlKey: 'serverUrl', authentication: 'oauth', defaultIdentityId: 'antigravity' }),
-  httpClientDefinition('windsurf', 'Devin Desktop (formerly Windsurf)', 'defaultWindsurfConfigPath', { urlKey: 'serverUrl', authentication: 'env-bearer' }),
-  httpClientDefinition('cline', 'Cline', 'defaultClineConfigPath', { urlKey: 'httpUrl', authentication: 'env-bearer' }),
-  nestedTransportClientDefinition('continue', 'Continue', 'defaultContinueConfigPath'),
-  commandClientDefinition('claude-desktop', 'Claude Desktop', 'defaultClaudeConfigPath'),
-  httpClientDefinition('openclaw', 'OpenClaw', 'defaultOpenclawConfigPath', { urlKey: 'url', authentication: 'env-bearer' }),
-  httpClientDefinition('kiro', 'Kiro', 'defaultKiroConfigPath', { urlKey: 'url', authentication: 'oauth' }),
-  httpClientDefinition('kimi-code', 'Kimi Code', 'defaultKimiCodeConfigPath', { urlKey: 'url', authentication: 'bearer-token-env-var', bearerTokenEnvVar: 'XMEMO_KEY' }),
-  httpClientDefinition('muse-code', 'Muse Code', 'defaultMuseCodeConfigPath', {
-    urlKey: 'url',
-    authentication: 'oauth',
-    section: 'mcpServers',
-    requiredTopLevel: { schema_version: 1 },
-    extra: {
-      type: 'streamable-http',
-      mode: 'optional'
-    }
-  }),
-  commandClientDefinition('zed', 'Zed', 'defaultZedConfigPath', { section: 'context_servers' }),
-  nestedTransportClientDefinition('jetbrains', 'JetBrains', 'defaultJetbrainsConfigPath'),
-  remoteClientDefinition('opencode', 'OpenCode', 'defaultOpencodeConfigPath'),
-  httpClientDefinition('qwen', 'Qwen', 'defaultQwenConfigPath', { urlKey: 'httpUrl', authentication: 'oauth' }),
-  commandClientDefinition('trae', 'Trae', 'defaultTraeConfigPath'),
-  commandClientDefinition('trae-solo', 'Trae Solo', 'defaultTraeSoloConfigPath'),
-  commandClientDefinition('claude-code', 'Claude Code', 'defaultClaudecodeConfigPath')
-]);
-
-const JSON_MCP_CLIENTS_BY_ID = new Map(JSON_MCP_CLIENT_DEFINITIONS.map((definition) => [definition.id, definition]));
-
-function httpClientDefinition(id, label, defaultConfigPath, options) {
-  return {
-    id,
-    label,
-    defaultConfigPath,
-    configKind: 'json',
-    section: 'mcpServers',
-    serverKind: 'http',
-    bearerSyntax: 'env-colon',
-    ...options
-  };
-}
-
-function nestedTransportClientDefinition(id, label, defaultConfigPath) {
-  return {
-    id,
-    label,
-    defaultConfigPath,
-    configKind: 'json',
-    section: 'mcpServers',
-    serverKind: 'nested-transport',
-    authentication: 'env-bearer',
-    bearerSyntax: 'plain',
-    mergeExperimentalModelContextProtocolServers: true
-  };
-}
-
-function commandClientDefinition(id, label, defaultConfigPath, options = {}) {
-  return {
-    id,
-    label,
-    defaultConfigPath,
-    configKind: 'json',
-    section: 'mcpServers',
-    serverKind: 'mcp-remote-command',
-    authentication: 'env-bearer',
-    ...options
-  };
-}
-
-function remoteClientDefinition(id, label, defaultConfigPath) {
-  return {
-    id,
-    label,
-    defaultConfigPath,
-    configKind: 'json',
-    section: 'mcp',
-    serverKind: 'remote',
-    authentication: 'oauth'
-  };
-}
-
 export const MCP_CLIENT_INPUT_ALIASES = Object.freeze(new Map([
   ['devin-desktop', 'windsurf']
 ]));
+
+let registryGetClient = null;
+let registryGetAllClients = null;
+
+export function setJsonClientRegistryLookup(getClientFn, getAllClientsFn) {
+  registryGetClient = getClientFn;
+  registryGetAllClients = getAllClientsFn;
+}
 
 export function resolveClientAlias(clientId) {
   if (typeof clientId !== 'string') {
@@ -116,13 +35,47 @@ export function resolveClientAlias(clientId) {
   return MCP_CLIENT_INPUT_ALIASES.get(clientId) ?? clientId;
 }
 
+function toJsonDefinition(client) {
+  if (!client || client.mcp?.configKind !== 'json') return null;
+  return {
+    id: client.id,
+    label: client.label,
+    defaultConfigPath: client.mcp.defaultConfigPath,
+    configKind: 'json',
+    section: client.mcp.section ?? 'mcpServers',
+    serverKind: client.mcp.serverKind ?? 'http',
+    urlKey: client.mcp.urlKey ?? 'url',
+    authentication: client.mcp.authentication ?? 'env-bearer',
+    bearerSyntax: client.mcp.bearerSyntax ?? 'env-colon',
+    bearerTokenEnvVar: client.mcp.bearerTokenEnvVar,
+    defaultIdentityId: client.mcp.defaultIdentityId,
+    mergeExperimentalModelContextProtocolServers: Boolean(client.mcp.mergeExperimentalModelContextProtocolServers),
+    requiredTopLevel: client.mcp.requiredTopLevel,
+    extra: client.mcp.extra
+  };
+}
+
 export function jsonMcpClientDefinition(clientId) {
-  return JSON_MCP_CLIENTS_BY_ID.get(resolveClientAlias(clientId)) ?? null;
+  if (!registryGetClient) return null;
+  return toJsonDefinition(registryGetClient(resolveClientAlias(clientId)));
 }
 
 export function jsonMcpClientIds() {
-  return JSON_MCP_CLIENT_DEFINITIONS.map((definition) => definition.id);
+  if (!registryGetAllClients) return [];
+  return registryGetAllClients()
+    .filter((client) => client?.mcp?.configKind === 'json')
+    .map((client) => client.id);
 }
+
+export const JSON_MCP_CLIENT_DEFINITIONS = new Proxy([], {
+  get(_target, prop) {
+    const dynamicList = registryGetAllClients
+      ? registryGetAllClients().map(toJsonDefinition).filter(Boolean)
+      : [];
+    const val = Reflect.get(dynamicList, prop, dynamicList);
+    return typeof val === 'function' ? val.bind(dynamicList) : val;
+  }
+});
 
 export function jsonClientConfig(clientId, mcpUrl, identity, options = {}) {
   const definition = requireJsonMcpClientDefinition(clientId);
@@ -280,10 +233,6 @@ function mcpRemoteCommandJsonServerConfig(mcpUrl, identity) {
       '--header',
       `${AGENT_INSTANCE_HEADER}:\${${AGENT_INSTANCE_ENV_VAR}}`
     ],
-    // No XMEMO_KEY entry here: neither Claude Desktop nor Claude Code expands
-    // "${env:...}" in an env value, so it would reach mcp-remote as literal text
-    // (the same unsupported_key_interpolation the Kiro doctor reports).
-    // mcp-remote resolves ${XMEMO_KEY} above from the environment it inherits.
     env: {
       [AGENT_INSTANCE_ENV_VAR]: identity.agentInstanceId
     }
@@ -297,7 +246,7 @@ export async function removeJsonClientMcpConfig(clientId, configPath, options = 
     return { removed: false, reason: 'missing' };
   }
 
-  const parsed = parseJsonConfig(existing, configPath);
+  const parsed = parseJsonConfig(existing, configPath, { allowJsonc: true });
   if (!isPlainObject(parsed)) {
     throw new UsageError(`MCP JSON config must be an object: ${configPath}`);
   }
@@ -347,7 +296,7 @@ export async function removeJsonClientMcpConfig(clientId, configPath, options = 
   }
 
   if (!options.preview) {
-    await writeJsonConfigFile(configPath, parsed, clientId);
+    await writeJsonConfigFile(configPath, parsed);
   }
   return { removed: true };
 }
@@ -390,55 +339,13 @@ function isXMemoExperimentalEntry(entry, removedUrls = []) {
   return false;
 }
 
-function isDeepEqual(a, b) {
-  if (a === b) return true;
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) {
-    if (a.length !== b.length) return false;
-    return a.every((val, idx) => isDeepEqual(val, b[idx]));
-  }
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && isDeepEqual(a[k], b[k]));
-}
-
-async function atomicWriteJsonConfig(filePath, data) {
-  let targetPath = filePath;
-  try {
-    targetPath = await fs.realpath(filePath);
-  } catch {}
-  const dir = path.dirname(targetPath);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const content = `${JSON.stringify(data, null, 2)}\n`;
-  const tempPath = path.join(dir, `.${path.basename(targetPath)}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`);
-  try {
-    await fs.writeFile(tempPath, content, { mode: 0o600 });
-    await bestEffortChmod(tempPath, 0o600);
-    await fs.rename(tempPath, targetPath);
-  } catch {
-    try {
-      await fs.unlink(tempPath);
-    } catch {}
-    await fs.writeFile(targetPath, content, { mode: 0o600 });
-    await bestEffortChmod(targetPath, 0o600);
-  }
-}
-
-async function writeJsonConfigFile(filePath, data, clientId = null) {
-  if (clientId === 'muse-code') {
-    await atomicWriteJsonConfig(filePath, data);
-  } else {
-    await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    await fs.writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    await bestEffortChmod(filePath, 0o600);
-  }
+async function writeJsonConfigFile(filePath, data) {
+  await atomicWriteFile(filePath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, followSymlink: true });
 }
 
 async function mergeJsonSectionConfig(configPath, sectionName, serverConfig, duplicatePath = sectionName, afterMerge, force = false, requiredTopLevel = null, clientId = null) {
   const existing = await readTextIfExists(configPath);
-  const parsed = existing.trim().length === 0 ? {} : parseJsonConfig(existing, configPath);
+  const parsed = existing.trim().length === 0 ? {} : parseJsonConfig(existing, configPath, { allowJsonc: true });
   if (!isPlainObject(parsed)) {
     throw new UsageError(`MCP JSON config must be an object: ${configPath}`);
   }
@@ -477,9 +384,8 @@ async function mergeJsonSectionConfig(configPath, sectionName, serverConfig, dup
       throw new UsageError(`MCP config already contains ${duplicatePath}.${existingName}. Edit ${configPath} manually to avoid duplicate server definitions, or use --force to overwrite.`);
     }
     if (existing.trim().length > 0) {
-      const backupPath = `${configPath}.bak`;
       try {
-        await fs.writeFile(backupPath, existing, { mode: 0o600 });
+        await atomicWriteFile(`${configPath}.bak`, existing, { mode: 0o600 });
       } catch {}
     }
     if (existingName !== MCP_SERVER_NAME && force) {
@@ -488,7 +394,7 @@ async function mergeJsonSectionConfig(configPath, sectionName, serverConfig, dup
   }
   parsed[sectionName][MCP_SERVER_NAME] = serverConfig;
   afterMerge?.(parsed);
-  await writeJsonConfigFile(configPath, parsed, clientId);
+  await writeJsonConfigFile(configPath, parsed);
   return { written: true, configPath };
 }
 
@@ -503,113 +409,3 @@ function mergeExperimentalModelContextProtocolServers(parsed, serverConfig, mcpU
     parsed.experimental.modelContextProtocolServers.push(serverConfig);
   }
 }
-
-export const cursorJsonConfig = (mcpUrl, identity = envReferenceIdentity('cursor')) => jsonClientConfig('cursor', mcpUrl, identity);
-export const cursorJsonSnippet = (mcpUrl, identity = envReferenceIdentity('cursor')) => jsonClientSnippet('cursor', mcpUrl, identity);
-export const cursorJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('cursor')) => jsonClientServerConfig('cursor', mcpUrl, identity);
-export const mergeJsonMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('cursor', configPath, mcpUrl, identity);
-
-export const geminiJsonConfig = (mcpUrl, identity = envReferenceIdentity('gemini-cli')) => jsonClientConfig('gemini-cli', mcpUrl, identity);
-export const geminiJsonSnippet = (mcpUrl, identity = envReferenceIdentity('gemini-cli')) => jsonClientSnippet('gemini-cli', mcpUrl, identity);
-export const geminiJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('gemini-cli')) => jsonClientServerConfig('gemini-cli', mcpUrl, identity);
-export const mergeGeminiMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('gemini-cli', configPath, mcpUrl, identity);
-
-export const antigravityJsonConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientConfig('antigravity', mcpUrl, identity);
-export const antigravityJsonSnippet = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientSnippet('antigravity', mcpUrl, identity);
-export const antigravityJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientServerConfig('antigravity', mcpUrl, identity);
-export const mergeAntigravityMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('antigravity', configPath, mcpUrl, identity);
-
-export const antigravityIdeJsonConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientConfig('antigravity-ide', mcpUrl, identity);
-export const antigravityIdeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientSnippet('antigravity-ide', mcpUrl, identity);
-export const antigravityIdeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientServerConfig('antigravity-ide', mcpUrl, identity);
-export const mergeAntigravityIdeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('antigravity-ide', configPath, mcpUrl, identity);
-
-export const antigravity2JsonConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientConfig('antigravity2', mcpUrl, identity);
-export const antigravity2JsonSnippet = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientSnippet('antigravity2', mcpUrl, identity);
-export const antigravity2JsonServerConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientServerConfig('antigravity2', mcpUrl, identity);
-export const mergeAntigravity2McpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('antigravity2', configPath, mcpUrl, identity);
-
-export const antigravityCliJsonConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientConfig('antigravity-cli', mcpUrl, identity);
-export const antigravityCliJsonSnippet = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientSnippet('antigravity-cli', mcpUrl, identity);
-export const antigravityCliJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('antigravity')) => jsonClientServerConfig('antigravity-cli', mcpUrl, identity);
-export const mergeAntigravityCliMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('antigravity-cli', configPath, mcpUrl, identity);
-
-export const windsurfJsonConfig = (mcpUrl, identity = envReferenceIdentity('windsurf')) => jsonClientConfig('windsurf', mcpUrl, identity);
-export const windsurfJsonSnippet = (mcpUrl, identity = envReferenceIdentity('windsurf')) => jsonClientSnippet('windsurf', mcpUrl, identity);
-export const windsurfJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('windsurf')) => jsonClientServerConfig('windsurf', mcpUrl, identity);
-export const mergeWindsurfMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('windsurf', configPath, mcpUrl, identity);
-export const devinDesktopJsonConfig = windsurfJsonConfig;
-export const devinDesktopJsonSnippet = windsurfJsonSnippet;
-export const devinDesktopJsonServerConfig = windsurfJsonServerConfig;
-export const mergeDevinDesktopMcpConfig = mergeWindsurfMcpConfig;
-
-export const clineJsonConfig = (mcpUrl, identity = envReferenceIdentity('cline')) => jsonClientConfig('cline', mcpUrl, identity);
-export const clineJsonSnippet = (mcpUrl, identity = envReferenceIdentity('cline')) => jsonClientSnippet('cline', mcpUrl, identity);
-export const clineJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('cline')) => jsonClientServerConfig('cline', mcpUrl, identity);
-export const mergeClineMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('cline', configPath, mcpUrl, identity);
-
-export const continueJsonConfig = (mcpUrl, identity = envReferenceIdentity('continue')) => jsonClientConfig('continue', mcpUrl, identity);
-export const continueJsonSnippet = (mcpUrl, identity = envReferenceIdentity('continue')) => jsonClientSnippet('continue', mcpUrl, identity);
-export const continueJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('continue')) => jsonClientServerConfig('continue', mcpUrl, identity);
-export const mergeContinueMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('continue', configPath, mcpUrl, identity);
-
-export const claudeJsonConfig = (mcpUrl, identity = envReferenceIdentity('claude-desktop')) => jsonClientConfig('claude-desktop', mcpUrl, identity);
-export const claudeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('claude-desktop')) => jsonClientSnippet('claude-desktop', mcpUrl, identity);
-export const claudeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('claude-desktop')) => jsonClientServerConfig('claude-desktop', mcpUrl, identity);
-export const mergeClaudeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('claude-desktop', configPath, mcpUrl, identity);
-
-export const openclawJsonConfig = (mcpUrl, identity = envReferenceIdentity('openclaw')) => jsonClientConfig('openclaw', mcpUrl, identity);
-export const openclawJsonSnippet = (mcpUrl, identity = envReferenceIdentity('openclaw')) => jsonClientSnippet('openclaw', mcpUrl, identity);
-export const openclawJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('openclaw')) => jsonClientServerConfig('openclaw', mcpUrl, identity);
-export const mergeOpenclawMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('openclaw', configPath, mcpUrl, identity);
-
-export const kiroJsonConfig = (mcpUrl, identity = envReferenceIdentity('kiro')) => jsonClientConfig('kiro', mcpUrl, identity);
-export const kiroJsonSnippet = (mcpUrl, identity = envReferenceIdentity('kiro')) => jsonClientSnippet('kiro', mcpUrl, identity);
-export const kiroJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('kiro')) => jsonClientServerConfig('kiro', mcpUrl, identity);
-export const mergeKiroMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('kiro', configPath, mcpUrl, identity);
-
-export const zedJsonConfig = (mcpUrl, identity = envReferenceIdentity('zed')) => jsonClientConfig('zed', mcpUrl, identity);
-export const zedJsonSnippet = (mcpUrl, identity = envReferenceIdentity('zed')) => jsonClientSnippet('zed', mcpUrl, identity);
-export const zedJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('zed')) => jsonClientServerConfig('zed', mcpUrl, identity);
-export const mergeZedMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('zed', configPath, mcpUrl, identity);
-
-export const jetbrainsJsonConfig = (mcpUrl, identity = envReferenceIdentity('jetbrains')) => jsonClientConfig('jetbrains', mcpUrl, identity);
-export const jetbrainsJsonSnippet = (mcpUrl, identity = envReferenceIdentity('jetbrains')) => jsonClientSnippet('jetbrains', mcpUrl, identity);
-export const jetbrainsJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('jetbrains')) => jsonClientServerConfig('jetbrains', mcpUrl, identity);
-export const mergeJetbrainsMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('jetbrains', configPath, mcpUrl, identity);
-
-export const opencodeJsonConfig = (mcpUrl, identity = envReferenceIdentity('opencode')) => jsonClientConfig('opencode', mcpUrl, identity);
-export const opencodeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('opencode')) => jsonClientSnippet('opencode', mcpUrl, identity);
-export const opencodeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('opencode')) => jsonClientServerConfig('opencode', mcpUrl, identity);
-export const mergeOpencodeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('opencode', configPath, mcpUrl, identity);
-
-export const qwenJsonConfig = (mcpUrl, identity = envReferenceIdentity('qwen')) => jsonClientConfig('qwen', mcpUrl, identity);
-export const qwenJsonSnippet = (mcpUrl, identity = envReferenceIdentity('qwen')) => jsonClientSnippet('qwen', mcpUrl, identity);
-export const qwenJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('qwen')) => jsonClientServerConfig('qwen', mcpUrl, identity);
-export const mergeQwenMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('qwen', configPath, mcpUrl, identity);
-
-export const traeJsonConfig = (mcpUrl, identity = envReferenceIdentity('trae')) => jsonClientConfig('trae', mcpUrl, identity);
-export const traeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('trae')) => jsonClientSnippet('trae', mcpUrl, identity);
-export const traeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('trae')) => jsonClientServerConfig('trae', mcpUrl, identity);
-export const mergeTraeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('trae', configPath, mcpUrl, identity);
-
-export const traeSoloJsonConfig = (mcpUrl, identity = envReferenceIdentity('trae-solo')) => jsonClientConfig('trae-solo', mcpUrl, identity);
-export const traeSoloJsonSnippet = (mcpUrl, identity = envReferenceIdentity('trae-solo')) => jsonClientSnippet('trae-solo', mcpUrl, identity);
-export const traeSoloJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('trae-solo')) => jsonClientServerConfig('trae-solo', mcpUrl, identity);
-export const mergeTraeSoloMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('trae-solo', configPath, mcpUrl, identity);
-
-export const claudecodeJsonConfig = (mcpUrl, identity = envReferenceIdentity('claude-code')) => jsonClientConfig('claude-code', mcpUrl, identity);
-export const claudecodeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('claude-code')) => jsonClientSnippet('claude-code', mcpUrl, identity);
-export const claudecodeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('claude-code')) => jsonClientServerConfig('claude-code', mcpUrl, identity);
-export const mergeClaudecodeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('claude-code', configPath, mcpUrl, identity);
-
-export const kimiCodeJsonConfig = (mcpUrl, identity = envReferenceIdentity('kimi-code')) => jsonClientConfig('kimi-code', mcpUrl, identity);
-export const kimiCodeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('kimi-code')) => jsonClientSnippet('kimi-code', mcpUrl, identity);
-export const kimiCodeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('kimi-code')) => jsonClientServerConfig('kimi-code', mcpUrl, identity);
-export const mergeKimiCodeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('kimi-code', configPath, mcpUrl, identity);
-
-export const museCodeJsonConfig = (mcpUrl, identity = envReferenceIdentity('muse-code')) => jsonClientConfig('muse-code', mcpUrl, identity);
-export const museCodeJsonSnippet = (mcpUrl, identity = envReferenceIdentity('muse-code')) => jsonClientSnippet('muse-code', mcpUrl, identity);
-export const museCodeJsonServerConfig = (mcpUrl, identity = envReferenceIdentity('muse-code')) => jsonClientServerConfig('muse-code', mcpUrl, identity);
-export const mergeMuseCodeMcpConfig = (configPath, mcpUrl, identity) => mergeJsonClientMcpConfig('muse-code', configPath, mcpUrl, identity);
-

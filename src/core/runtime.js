@@ -178,15 +178,20 @@ export async function runProcess(command, args, io, { stream = true, cwd, env, a
   return await spawnSafeProcess(command, args, io, { stream, cwd, env, allowSecretEnv });
 }
 
-export async function atomicWriteFile(filePath, content, { mode = 0o600, rejectSymlink = true, preserveExistingMode = false } = {}) {
-  const resolved = path.resolve(filePath);
+export async function atomicWriteFile(filePath, content, { mode = 0o600, rejectSymlink = true, followSymlink = false, preserveExistingMode = false } = {}) {
+  let resolved = path.resolve(filePath);
+  if (followSymlink) {
+    try {
+      resolved = await fs.realpath(resolved);
+    } catch {}
+  }
   const parentDir = path.dirname(resolved);
   await fs.mkdir(parentDir, { recursive: true, mode: 0o700 });
 
   let targetMode = mode;
   try {
     const existingStat = await fs.lstat(resolved);
-    if (existingStat.isSymbolicLink() && rejectSymlink) {
+    if (existingStat.isSymbolicLink() && rejectSymlink && !followSymlink) {
       throw new UsageError(`Refusing to overwrite symbolic link: ${filePath}`);
     }
     if (preserveExistingMode && typeof existingStat.mode === 'number') {
@@ -239,6 +244,7 @@ export async function waitForShutdown(server, io) {
 }
 
 export async function closeServer(server) {
+  server.closeAllConnections?.();
   await new Promise((resolve, reject) => {
     server.close((error) => {
       if (error) {
@@ -284,10 +290,89 @@ export async function readTextIfExists(filePath) {
   }
 }
 
-export function parseJsonConfig(content, configPath) {
+export function stripJsonc(input) {
+  let out = '';
+  let i = 0;
+  const len = input.length;
+  let inString = false;
+
+  while (i < len) {
+    const ch = input[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += input[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && input[i + 1] === '/') {
+      i += 2;
+      while (i < len && input[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < len && !(input[i] === '*' && input[i + 1] === '/')) {
+        if (input[i] === '\n') out += '\n';
+        i += 1;
+      }
+      if (i + 1 >= len) {
+        throw new SyntaxError('Unterminated block comment in JSONC');
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === ',') {
+      let lookahead = i + 1;
+      while (lookahead < len) {
+        const next = input[lookahead];
+        if (next === ' ' || next === '\t' || next === '\r' || next === '\n') {
+          lookahead += 1;
+          continue;
+        }
+        if (next === '/' && input[lookahead + 1] === '/') {
+          lookahead += 2;
+          while (lookahead < len && input[lookahead] !== '\n') lookahead += 1;
+          continue;
+        }
+        if (next === '/' && input[lookahead + 1] === '*') {
+          lookahead += 2;
+          while (lookahead + 1 < len && !(input[lookahead] === '*' && input[lookahead + 1] === '/')) {
+            lookahead += 1;
+          }
+          if (lookahead + 1 < len) lookahead += 2;
+          continue;
+        }
+        break;
+      }
+      if (input[lookahead] === '}' || input[lookahead] === ']') {
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+export function parseJsonConfig(content, configPath, { allowJsonc = false } = {}) {
   try {
     const clean = content.charCodeAt(0) === 0xFEFF ? content.slice(1) : content;
-    return JSON.parse(clean, (key, val) => (key === '__proto__' ? undefined : val));
+    const normalized = allowJsonc ? stripJsonc(clean) : clean;
+    return JSON.parse(normalized, (key, val) => (key === '__proto__' ? undefined : val));
   } catch (error) {
     throw new UsageError(`Invalid JSON in ${configPath}: ${error.message}`);
   }

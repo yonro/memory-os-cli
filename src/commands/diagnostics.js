@@ -18,7 +18,7 @@ import {
   PRODUCT_NAME
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { fileExists } from '../core/runtime.js';
+import { fileExists, parseJsonConfig } from '../core/runtime.js';
 import {
   agentDiscoveryClientIds,
   bestEffortRootVersion,
@@ -56,6 +56,8 @@ import {
 } from '../core/pins.js';
 import { knownMcpServerNames } from '../mcp/core/names.js';
 import { jsonMcpClientDefinition } from '../mcp/formats/json.js';
+import { existingTomlMcpServerName } from '../mcp/formats/toml.js';
+import { hasHermesYamlMcpServer } from '../mcp/formats/yaml.js';
 
 export function writeDoctorHelp(io) {
   writeLine(io.stdout, 'Doctor commands:');
@@ -251,15 +253,16 @@ export function writeStatusHelp(io) {
   return 0;
 }
 
-function isClientMcpConfigured(client, text) {
+export function isClientMcpConfigured(client, text) {
+  if (!text || !text.trim()) return false;
   const kind = client.mcp?.configKind ?? 'json';
   const names = knownMcpServerNames();
   if (kind === 'json' || kind === 'local-proxy') {
     try {
-      const parsed = JSON.parse(text);
+      const parsed = parseJsonConfig(text, 'mcp-config', { allowJsonc: true });
       if (parsed && typeof parsed === 'object') {
         const def = jsonMcpClientDefinition(client.id);
-        const sectionName = def?.section ?? 'mcpServers';
+        const sectionName = def?.section ?? client.mcp?.section ?? 'mcpServers';
         const section = parsed[sectionName] ?? parsed.mcpServers ?? parsed.servers;
         if (section && typeof section === 'object') {
           for (const name of names) {
@@ -276,15 +279,10 @@ function isClientMcpConfigured(client, text) {
     return false;
   }
   if (kind === 'toml') {
-    return names.some((name) => text.includes(`[mcp_servers.${name}]`));
+    return Boolean(existingTomlMcpServerName(text));
   }
   if (kind === 'yaml') {
-    const lines = text.split(/\r?\n/);
-    const mcpIdx = lines.findIndex((l) => l.trim().startsWith('mcp_servers:'));
-    if (mcpIdx !== -1) {
-      return names.some((name) => lines.slice(mcpIdx).some((l) => l.trim().startsWith(`${name}:`)));
-    }
-    return false;
+    return hasHermesYamlMcpServer(text);
   }
   return false;
 }

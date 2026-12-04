@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { userHome } from '../../core/runtime.js';
 
 export function configRoot(env) {
   if (env.XMEMO_CONFIG_HOME) {
@@ -19,13 +20,36 @@ export function configRoot(env) {
     return path.join(env.XDG_CONFIG_HOME, 'xmemo');
   }
 
-  const home = env.HOME || os.homedir();
+  const home = userHome(env);
   return path.join(home, '.config', 'xmemo');
 }
 
 export function defaultCodexConfigPath(env) {
-  const home = env.USERPROFILE || env.HOME || os.homedir();
+  if (env?.CODEX_HOME) {
+    return path.join(env.CODEX_HOME, 'config.toml');
+  }
+  const home = userHome(env);
   return path.join(home, '.codex', 'config.toml');
+}
+
+export function isGenericSharedParentDir(parentDir, env) {
+  const norm = (p) => (p ? (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p)) : '');
+  const candidate = norm(parentDir);
+  if (!candidate) return true;
+  const home = userHome(env);
+  const sharedDirs = new Set([
+    norm(path.join(home, '.config')),
+    norm(path.join(home, 'Documents')),
+    norm(path.join(home, 'Library', 'Application Support')),
+    norm(path.join(home, '.config', 'Code', 'User')),
+    norm(path.join(home, 'Library', 'Application Support', 'Code', 'User')),
+    env?.APPDATA ? norm(env.APPDATA) : '',
+    env?.APPDATA ? norm(path.join(env.APPDATA, 'Code', 'User')) : '',
+    env?.LOCALAPPDATA ? norm(env.LOCALAPPDATA) : '',
+    env?.XDG_CONFIG_HOME ? norm(env.XDG_CONFIG_HOME) : '',
+    env?.XDG_CONFIG_HOME ? norm(path.join(env.XDG_CONFIG_HOME, 'Code', 'User')) : '',
+  ]);
+  return sharedDirs.has(candidate);
 }
 
 export function defaultCursorConfigPath(env) {

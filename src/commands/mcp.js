@@ -9,8 +9,10 @@ import {
   PRODUCT_NAME,
   TOKEN_ENV_VAR
 } from '../core/constants.js';
+import { assertServiceOrigin } from '../api/client.js';
 import { UsageError } from '../core/errors.js';
-import { endpointUrl, normalizeBaseUrl } from '../network/http.js';
+import { endpointUrl } from '../network/http.js';
+import { isClientMcpConfigured } from './diagnostics.js';
 import { writeLine } from '../core/io.js';
 import {
   MCP_CLIENTS,
@@ -148,7 +150,7 @@ export async function mcpCommand(args, io) {
     if (clientId !== 'generic' && !MCP_CLIENTS.has(clientId)) {
       throw new UsageError(`Unsupported MCP client: ${rawClientId}. Supported clients: ${supportedMcpClientIds().join(', ')}.`);
     }
-    const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+    const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
     const mcpUrl = endpointUrl(baseUrl, '/mcp');
     const targetClient = getClient(clientId) || MCP_CLIENTS.get(clientId);
     const auth = optionValue(args, '--auth');
@@ -259,7 +261,7 @@ export async function mcpCommand(args, io) {
     try {
       if (configPath && (await fileExists(configPath))) {
         const text = await fs.readFile(configPath, 'utf8');
-        configured = text.includes(MCP_SERVER_NAME) || text.includes('XMemo') || text.includes('xmemo');
+        configured = isClientMcpConfigured(client, text);
       }
     } catch {}
     const statusResult = {
@@ -299,7 +301,7 @@ export async function mcpCommand(args, io) {
     throw new UsageError(`Supported MCP setup command: ${COMMAND_NAME} mcp add <${supportedMcpClientIds().join('|')}> [--url <url>]`);
   }
 
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
   const configPath = optionValue(args, '--config') ?? (typeof client.defaultConfigPath === 'function' ? client.defaultConfigPath(io.env) : null);
   const mcpUrl = endpointUrl(baseUrl, '/mcp');
   const isCopilotOAuth = client.configKind === 'local-proxy' && auth === 'oauth';

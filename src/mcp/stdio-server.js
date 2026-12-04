@@ -9,10 +9,13 @@
  * Real tool calls without a valid token return an auth-required error.
  */
 
+import fs from 'node:fs/promises';
 import { assertServiceOrigin } from '../api/client.js';
 import { assertCredentialOrigin } from '../api/service-context.js';
 import { CLI_VERSION, DEFAULT_SERVICE_URL, TOKEN_ENV_VAR } from '../core/constants.js';
-import { readStoredCredential } from '../network/auth.js';
+import { credentialsPath, readStoredCredential } from '../network/auth.js';
+import { endpointUrl } from '../network/http.js';
+import { isLoopbackHostname } from '../shared/origin-guard.js';
 
 // ---------------------------------------------------------------------------
 // Static tool metadata — returned when remote is unreachable or unauthenticated
@@ -602,6 +605,9 @@ const SERVER_CAPABILITIES = {
   resources: {}
 };
 
+const MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024;
+const REMOTE_RETRY_COOLDOWN_MS = 2_000;
+
 // ---------------------------------------------------------------------------
 // Stdio transport
 // ---------------------------------------------------------------------------
@@ -610,67 +616,212 @@ const SERVER_CAPABILITIES = {
  * Start the stdio MCP server. Reads newline-delimited JSON-RPC from stdin,
  * writes responses to stdout.
  */
-export async function startStdioServer(env = process.env) {
-  const envToken = normalizeToken(env[TOKEN_ENV_VAR] || env.MEMORY_OS_API_KEY || env.MEMORY_OS_MCP_TOKEN);
-  let credential = null;
-  let token = envToken;
-  const tokenSource = envToken ? 'environment' : 'credential-file';
-  if (!token) {
-    credential = await readStoredCredential(env);
-    token = normalizeToken(credential.token);
-  }
+export async function startStdioServer(env = process.env, options = {}) {
+  const inputStream = options.stdin ?? process.stdin;
+  const outputStream = options.stdout ?? process.stdout;
+  const fetchImpl = options.fetch ?? fetch;
+
   const rawBaseUrl = (env.XMEMO_BASE_URL || env.XMEMO_URL || env.MEMORY_OS_BASE_URL || env.MEMORY_OS_URL || DEFAULT_SERVICE_URL).replace(/\/$/, '');
   let baseUrl = DEFAULT_SERVICE_URL;
-  let originError = null;
+  let baseUrlError = null;
   try {
     baseUrl = assertServiceOrigin(rawBaseUrl);
-    if (token && (tokenSource === 'environment' || credential?.metadata?.baseUrl || credential?.metadata?.origin)) {
-      assertCredentialOrigin({ baseUrl, token, tokenSource, credential, env });
-    }
   } catch (error) {
-    originError = error;
+    baseUrlError = error;
   }
-  const mcpUrl = `${baseUrl}/mcp`;
+  const mcpUrl = endpointUrl(baseUrl, '/mcp');
 
-  // Track session state
   const ctx = {
-    token,
+    env,
+    baseUrl,
+    baseUrlError,
     mcpUrl,
-    remoteAvailable: false,
+    fetchImpl,
+    token: '',
+    tokenSource: 'credential-file',
+    credential: null,
+    credentialMtimeMs: -1,
+    originError: baseUrlError,
     sessionId: null,
-    originError,
-    probeInitializeResult: null
+    probed: false,
+    probeInitializeResult: null,
+    remoteCooldownUntil: 0,
+    inFlightRequests: new Map()
   };
 
-  // Attempt remote initialize to check availability and capture baseline metadata
-  if (token && !originError) {
-    const probe = await probeRemote(mcpUrl, token);
-    ctx.remoteAvailable = probe.available;
-    ctx.sessionId = probe.sessionId;
-    ctx.probeInitializeResult = probe.initializeResult;
-  }
+  await refreshContextAuth(ctx);
 
-  const rl = await createLineReader();
+  const writeResponse = (obj) => {
+    outputStream.write(`${JSON.stringify(obj)}\n`);
+  };
 
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  let requestQueue = Promise.resolve();
 
-    let request;
+  const dispatchParsedLine = (trimmed) => {
+    let parsed;
     try {
-      request = JSON.parse(trimmed);
+      parsed = JSON.parse(trimmed);
     } catch {
       writeResponse(makeError(null, -32700, 'Parse error'));
-      continue;
+      return;
     }
 
-    const response = await handleRequest(request, ctx);
-    if (response) {
-      if (response._sessionId) {
-        ctx.sessionId = response._sessionId;
-        delete response._sessionId;
+    // Handle notifications/cancelled out-of-band so it can abort an active request in the queue
+    if (parsed && !Array.isArray(parsed) && (parsed.id === undefined || parsed.id === null) && parsed.method === 'notifications/cancelled') {
+      if (parsed.params?.requestId !== undefined) {
+        const activeController = ctx.inFlightRequests.get(String(parsed.params.requestId));
+        if (activeController) {
+          activeController.abort();
+        }
       }
-      writeResponse(response);
+      if (canAttemptRemote(ctx)) {
+        forwardToRemote(parsed, ctx).catch(() => {});
+      }
+      return;
+    }
+
+    requestQueue = requestQueue.then(async () => {
+      if (Array.isArray(parsed)) {
+        if (parsed.length === 0) {
+          writeResponse(makeError(null, -32600, 'Invalid Request'));
+          return;
+        }
+        try {
+          const results = await Promise.all(parsed.map((item) => processSingleMessage(item, ctx)));
+          const responses = results.filter((r) => r !== null && r !== undefined);
+          if (responses.length > 0) {
+            writeResponse(responses);
+          }
+        } catch (err) {
+          writeResponse(makeError(null, -32603, `Internal error: ${err.message}`));
+        }
+        return;
+      }
+
+      try {
+        const response = await processSingleMessage(parsed, ctx);
+        if (response !== null && response !== undefined) {
+          writeResponse(response);
+        }
+      } catch (err) {
+        writeResponse(makeError(parsed?.id ?? null, -32603, `Internal error: ${err.message}`));
+      }
+    });
+  };
+
+  await readBoundedJsonLines(inputStream, MAX_STDIO_LINE_BYTES, dispatchParsedLine, () => {
+    writeResponse(makeError(null, -32600, `Request exceeds maximum line length (${MAX_STDIO_LINE_BYTES} bytes)`));
+  });
+
+  await requestQueue;
+}
+
+async function readBoundedJsonLines(stream, maxLineBytes, onLine, onOversize) {
+  let buffer = Buffer.alloc(0);
+  let discardingOversize = false;
+
+  for await (const chunk of stream) {
+    const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    let offset = 0;
+
+    while (offset < incoming.length) {
+      const nlIdx = incoming.indexOf(0x0a, offset);
+      if (nlIdx === -1) {
+        const tail = incoming.subarray(offset);
+        if (discardingOversize) {
+          offset = incoming.length;
+        } else if (buffer.length + tail.length > maxLineBytes) {
+          buffer = Buffer.alloc(0);
+          discardingOversize = true;
+          onOversize();
+          offset = incoming.length;
+        } else {
+          buffer = buffer.length === 0 ? Buffer.from(tail) : Buffer.concat([buffer, tail]);
+          offset = incoming.length;
+        }
+      } else {
+        const segment = incoming.subarray(offset, nlIdx);
+        offset = nlIdx + 1;
+        if (discardingOversize) {
+          discardingOversize = false;
+          buffer = Buffer.alloc(0);
+          continue;
+        }
+        if (buffer.length + segment.length > maxLineBytes) {
+          buffer = Buffer.alloc(0);
+          onOversize();
+          continue;
+        }
+        const fullLineBuf = buffer.length === 0 ? segment : Buffer.concat([buffer, segment]);
+        buffer = Buffer.alloc(0);
+        const trimmed = fullLineBuf.toString('utf8').trim();
+        if (trimmed) {
+          onLine(trimmed);
+        }
+      }
+    }
+  }
+
+  if (!discardingOversize && buffer.length > 0) {
+    const trimmed = buffer.toString('utf8').trim();
+    if (trimmed) {
+      onLine(trimmed);
+    }
+  }
+}
+
+async function refreshContextAuth(ctx) {
+  if (ctx.baseUrlError) {
+    ctx.originError = ctx.baseUrlError;
+    return;
+  }
+  const envToken = normalizeToken(ctx.env[TOKEN_ENV_VAR] || ctx.env.MEMORY_OS_API_KEY || ctx.env.MEMORY_OS_MCP_TOKEN);
+  const prevToken = ctx.token;
+  if (envToken) {
+    ctx.token = envToken;
+    ctx.tokenSource = 'environment';
+    ctx.credential = null;
+  } else {
+    const credFile = credentialsPath(ctx.env);
+    let mtimeMs = 0;
+    try {
+      const st = await fs.stat(credFile);
+      mtimeMs = st.mtimeMs;
+    } catch {
+      mtimeMs = 0;
+    }
+    if (mtimeMs !== ctx.credentialMtimeMs) {
+      ctx.credential = await readStoredCredential(ctx.env);
+      ctx.token = normalizeToken(ctx.credential?.token);
+      ctx.tokenSource = 'credential-file';
+      ctx.credentialMtimeMs = mtimeMs;
+      ctx.remoteCooldownUntil = 0;
+    }
+  }
+  if (ctx.token !== prevToken) {
+    ctx.probed = false;
+    ctx.probeInitializeResult = null;
+    ctx.sessionId = null;
+  }
+
+  ctx.originError = null;
+  if (ctx.token) {
+    const hasBoundOrigin = Boolean(ctx.credential?.metadata?.baseUrl || ctx.credential?.metadata?.origin);
+    const isLoopbackTarget = isLoopbackHostname(new URL(ctx.baseUrl).hostname);
+    const allowLegacyUnbound = !hasBoundOrigin && ctx.tokenSource === 'credential-file' && isLoopbackTarget;
+    if (!allowLegacyUnbound) {
+      try {
+        assertCredentialOrigin({
+          baseUrl: ctx.baseUrl,
+          token: ctx.token,
+          tokenSource: ctx.tokenSource,
+          credential: ctx.credential,
+          env: ctx.env,
+          allowLegacyCredential: ctx.env.XMEMO_ALLOW_LEGACY_CREDENTIAL === '1'
+        });
+      } catch (error) {
+        ctx.originError = error;
+      }
     }
   }
 }
@@ -679,13 +830,21 @@ function normalizeToken(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-async function createLineReader() {
-  const { createInterface } = await import('node:readline');
-  return createInterface({ input: process.stdin, terminal: false });
+function canAttemptRemote(ctx) {
+  return Boolean(ctx.token && !ctx.originError && Date.now() >= ctx.remoteCooldownUntil);
 }
 
-function writeResponse(obj) {
-  process.stdout.write(JSON.stringify(obj) + '\n');
+async function processSingleMessage(request, ctx) {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return makeError(null, -32600, 'Invalid Request');
+  }
+  await refreshContextAuth(ctx);
+  const response = await handleRequest(request, ctx);
+  if (response && response._sessionId) {
+    ctx.sessionId = response._sessionId;
+    delete response._sessionId;
+  }
+  return response;
 }
 
 // ---------------------------------------------------------------------------
@@ -697,11 +856,20 @@ async function handleRequest(request, ctx) {
 
   // Notifications (no id) — no response needed
   if (id === undefined || id === null) {
-    // Forward notifications to remote if available
-    if (ctx.token && ctx.remoteAvailable) {
+    if (method === 'notifications/cancelled' && params?.requestId !== undefined) {
+      const activeController = ctx.inFlightRequests.get(String(params.requestId));
+      if (activeController) {
+        activeController.abort();
+      }
+    }
+    if (canAttemptRemote(ctx)) {
       forwardToRemote(request, ctx).catch(() => {});
     }
     return null;
+  }
+
+  if (typeof method !== 'string' || !method) {
+    return makeError(id, -32600, 'Invalid Request: missing method');
   }
 
   switch (method) {
@@ -722,11 +890,56 @@ async function handleRequest(request, ctx) {
     case 'ping':
       return makeResult(id, {});
     default:
-      // Try to forward unknown methods to remote
-      if (ctx.token && ctx.remoteAvailable) {
+      if (canAttemptRemote(ctx)) {
         return await forwardToRemote(request, ctx);
       }
       return makeError(id, -32601, `Method not found: ${method}`);
+  }
+}
+
+async function ensureRemoteProbed(ctx) {
+  if (ctx.probed || !canAttemptRemote(ctx)) return;
+  ctx.probed = true;
+  try {
+    const response = await ctx.fetchImpl(ctx.mcpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: `Bearer ${ctx.token}`,
+        'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: '__probe__',
+        method: 'initialize',
+        params: {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'xmemo-mcp-stdio', version: CLI_VERSION }
+        }
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) {
+      if (response.status === 401) {
+        ctx.credentialMtimeMs = -1;
+        ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
+      } else if (response.status >= 500) {
+        ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
+      }
+      return;
+    }
+    ctx.sessionId = response.headers.get('mcp-session-id') || null;
+    try {
+      const parsed = await parseRemoteJsonRpcResponse(response, '__probe__');
+      if (parsed && parsed.result && !parsed.error) {
+        ctx.probeInitializeResult = parsed.result;
+      }
+    } catch {}
+  } catch {
+    ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
   }
 }
 
@@ -734,7 +947,8 @@ async function handleInitialize(id, params, ctx) {
   let remoteResult = null;
   let remoteSessionId = null;
 
-  if (ctx.token && !ctx.originError && ctx.remoteAvailable) {
+  await ensureRemoteProbed(ctx);
+  if (canAttemptRemote(ctx)) {
     const initParams = {
       protocolVersion: '2024-11-05',
       capabilities: {},
@@ -743,12 +957,13 @@ async function handleInitialize(id, params, ctx) {
     };
     const remoteResponse = await forwardToRemote(
       { jsonrpc: '2.0', id, method: 'initialize', params: initParams },
-      ctx
+      ctx,
+      { timeoutMs: 8000 }
     );
     if (remoteResponse && remoteResponse.result && !remoteResponse.error) {
       remoteResult = remoteResponse.result;
       remoteSessionId = remoteResponse._sessionId || null;
-    } else if (ctx.remoteAvailable && ctx.probeInitializeResult) {
+    } else if (canAttemptRemote(ctx) && ctx.probeInitializeResult) {
       remoteResult = ctx.probeInitializeResult;
     }
   }
@@ -787,21 +1002,21 @@ function buildInitializeResult(remoteResult) {
 }
 
 async function handleToolsList(id, params, ctx) {
-  // Try remote first
-  if (ctx.token && ctx.remoteAvailable) {
+  await ensureRemoteProbed(ctx);
+  if (canAttemptRemote(ctx)) {
     try {
       const remoteResponse = await forwardToRemote(
         { jsonrpc: '2.0', id, method: 'tools/list', params: params || {} },
-        ctx
+        ctx,
+        { timeoutMs: 8000 }
       );
       if (remoteResponse && remoteResponse.result && !remoteResponse.error) {
         return remoteResponse;
       }
     } catch {
-      // Fall through to static
+      // Fall through to static discovery
     }
   }
-  // Static fallback
   return makeResult(id, { tools: STATIC_TOOLS });
 }
 
@@ -814,12 +1029,6 @@ async function handleToolsCall(id, params, ctx) {
   if (ctx.originError) {
     return makeError(id, -32002, ctx.originError.message);
   }
-  if (!ctx.remoteAvailable) {
-    return makeError(id, -32002,
-      `Remote XMemo server is not reachable. Run: xmemo doctor`
-    );
-  }
-  // Forward to remote
   return await forwardToRemote(
     { jsonrpc: '2.0', id, method: 'tools/call', params },
     ctx
@@ -830,63 +1039,61 @@ async function handleToolsCall(id, params, ctx) {
 // Remote communication
 // ---------------------------------------------------------------------------
 
-async function probeRemote(mcpUrl, token) {
-  try {
-    const response = await fetch(mcpUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        authorization: `Bearer ${token}`,
-        'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: '__probe__',
-        method: 'initialize',
-        params: {
-          protocolVersion: '2024-11-05',
-          capabilities: {},
-          clientInfo: { name: 'xmemo-mcp-stdio', version: CLI_VERSION }
-        }
-      }),
-      signal: AbortSignal.timeout(10000)
-    });
-    if (!response.ok) {
-      return { available: false, sessionId: null, initializeResult: null };
+export function parseSseJsonRpcMessage(sseText, requestId) {
+  const normalized = String(sseText ?? '').replace(/\r\n/g, '\n');
+  const rawEvents = normalized.split(/\n\n+/);
+  const parsedMessages = [];
+
+  for (const eventBlock of rawEvents) {
+    const lines = eventBlock.split('\n');
+    const dataParts = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('data:')) {
+        const value = line.slice(5);
+        dataParts.push(value.startsWith(' ') ? value.slice(1) : value);
+      }
     }
-    const sessionId = response.headers.get('mcp-session-id') || null;
-    let initializeResult = null;
+    if (dataParts.length === 0) continue;
+    const payloadStr = dataParts.join('\n').trim();
+    if (!payloadStr) continue;
     try {
-      const parsed = await parseRemoteJsonRpcResponse(response, '__probe__');
-      if (parsed && parsed.result && !parsed.error) {
-        initializeResult = parsed.result;
+      const msg = JSON.parse(payloadStr);
+      if (msg && typeof msg === 'object') {
+        parsedMessages.push(msg);
       }
     } catch {
-      // Remote answered HTTP 2xx; keep available even if probe body was empty/unparseable
+      // Ignore non-JSON SSE chunks
     }
-    return { available: true, sessionId, initializeResult };
-  } catch {
-    return { available: false, sessionId: null, initializeResult: null };
   }
+
+  if (parsedMessages.length === 0) {
+    return makeError(requestId, -32603, 'Empty SSE response');
+  }
+  const exactMatch = parsedMessages.find((m) => m.id !== undefined && String(m.id) === String(requestId));
+  if (exactMatch) return exactMatch;
+  const anyResponse = [...parsedMessages].reverse().find((m) => 'result' in m || 'error' in m);
+  return anyResponse ?? parsedMessages[parsedMessages.length - 1];
 }
 
 async function parseRemoteJsonRpcResponse(response, requestId) {
   const contentType = response.headers.get('content-type') || '';
   if (contentType.includes('text/event-stream')) {
-    // Parse SSE — take last data line as the JSON-RPC response
     const text = await response.text();
-    const dataLines = text.split(/\r?\n/)
-      .filter(l => l.startsWith('data:'))
-      .map(l => l.slice(5).trim())
-      .filter(l => l);
-    const lastData = dataLines[dataLines.length - 1];
-    return lastData ? JSON.parse(lastData) : makeError(requestId, -32603, 'Empty SSE response');
+    return parseSseJsonRpcMessage(text, requestId);
   }
   return await response.json();
 }
 
-async function forwardToRemote(request, ctx) {
+async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
+  const requestKey = request.id !== undefined && request.id !== null ? String(request.id) : null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (timer.unref) timer.unref();
+  if (requestKey) {
+    ctx.inFlightRequests.set(requestKey, controller);
+  }
+
   try {
     const headers = {
       'content-type': 'application/json',
@@ -898,39 +1105,72 @@ async function forwardToRemote(request, ctx) {
       headers['mcp-session-id'] = ctx.sessionId;
     }
 
-    const response = await fetch(ctx.mcpUrl, {
+    const response = await ctx.fetchImpl(ctx.mcpUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(request),
-      signal: AbortSignal.timeout(30000)
+      redirect: 'error',
+      signal: controller.signal
     });
 
     if (!response.ok) {
       if (response.status === 401) {
-        ctx.remoteAvailable = false;
+        ctx.credentialMtimeMs = -1;
+        ctx.sessionId = null;
         ctx.probeInitializeResult = null;
+        ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
         return makeError(request.id, -32002,
-          `Authentication failed (HTTP 401). Verify your token: xmemo auth status --verify`
+          'Authentication failed (HTTP 401). Verify your token: xmemo auth status --verify'
         );
       }
-      return makeError(request.id, -32603,
-        `Remote server returned HTTP ${response.status}`
-      );
+      if (response.status === 404 && ctx.sessionId && request.method !== 'initialize') {
+        // MCP Streamable HTTP session expired; clear sessionId so next call re-establishes
+        ctx.sessionId = null;
+      }
+      if (response.status >= 500) {
+        ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
+      }
+      return makeError(request.id, -32603, `Remote server returned HTTP ${response.status}`);
     }
 
-    // Capture session ID from response headers
+    ctx.remoteCooldownUntil = 0;
     const newSessionId = response.headers.get('mcp-session-id');
-
     const result = await parseRemoteJsonRpcResponse(response, request.id);
-
-    if (newSessionId) {
+    if (newSessionId && result && typeof result === 'object') {
       result._sessionId = newSessionId;
     }
     return result;
   } catch (error) {
-    return makeError(request.id, -32603,
-      `Remote request failed: ${error.message}`
-    );
+    if (controller.signal.aborted && !ctx.inFlightRequests.has(requestKey ?? '')) {
+      return makeError(request.id, -32800, 'Request cancelled');
+    }
+    ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
+    return makeError(request.id, -32603, `Remote request failed: ${error.message}`);
+  } finally {
+    clearTimeout(timer);
+    if (requestKey) {
+      ctx.inFlightRequests.delete(requestKey);
+    }
+  }
+}
+
+async function closeRemoteSession(ctx) {
+  if (!ctx.sessionId || !ctx.token || ctx.originError) return;
+  try {
+    await ctx.fetchImpl(ctx.mcpUrl, {
+      method: 'DELETE',
+      headers: {
+        authorization: `Bearer ${ctx.token}`,
+        'mcp-session-id': ctx.sessionId,
+        'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500)
+    });
+  } catch {
+    // Best-effort session cleanup on exit
+  } finally {
+    ctx.sessionId = null;
   }
 }
 

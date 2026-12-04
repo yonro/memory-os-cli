@@ -3,6 +3,7 @@ import { UsageError } from '../core/errors.js';
 import { readTextFileBounded, readTextStreamBounded } from './text-input.js';
 
 const jsonInputCache = new WeakMap();
+export const PAGINATION_CURSOR_FIELD = 'cursor';
 
 export async function readJsonInput(args, io) {
   const inputPath = optionValue(args, '--input');

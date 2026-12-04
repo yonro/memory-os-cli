@@ -15,10 +15,12 @@ import {
 } from '../mcp/clients/scan.js';
 import {
   buildSetupPlan,
-  ensureDiscoveryService
+  ensureDiscoveryService,
+  validateDiscoveryUrl
 } from '../network/discovery.js';
+import { assertServiceOrigin } from '../api/client.js';
 import { UsageError } from '../core/errors.js';
-import { endpointUrl, fetchJson, normalizeBaseUrl } from '../network/http.js';
+import { endpointUrl, fetchJson } from '../network/http.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
 import { isDeepEqual, readTextIfExists } from '../core/runtime.js';
 import {
@@ -62,7 +64,7 @@ export async function setupCommand(args, io) {
 
   const positionalClientId = positionalClientArg(args, MCP_CLIENTS);
   const optionArgs = positionalClientId ? args.slice(1) : args;
-  const baseUrl = normalizeBaseUrl(baseUrlOption(optionArgs, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(optionArgs, io.env));
   const outputJson = hasFlag(optionArgs, '--json');
   const shortClientSetup = Boolean(positionalClientId);
   const setupAll = hasFlag(optionArgs, '--all');
@@ -105,9 +107,11 @@ export async function setupCommand(args, io) {
   const discovery = await fetchJson(discoveryUrl, timeoutMs, io);
   ensureDiscoveryService(discovery, discoveryUrl);
 
-  const statusUrl = stringValue(discovery, ['urls', 'onboarding_status'])
-    ?? stringValue(discovery, ['onboarding_status_url'])
-    ?? endpointUrl(baseUrl, '/v1/onboarding/status');
+  const rawStatusUrl = stringValue(discovery, ['urls', 'onboarding_status'])
+    ?? stringValue(discovery, ['onboarding_status_url']);
+  const statusUrl = rawStatusUrl
+    ? validateDiscoveryUrl(rawStatusUrl, baseUrl, 'Discovery onboarding_status URL')
+    : endpointUrl(baseUrl, '/v1/onboarding/status');
   const status = await fetchJson(statusUrl, timeoutMs, io);
   const setupPlan = buildSetupPlan({
     baseUrl,

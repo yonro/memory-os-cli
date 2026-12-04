@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -6,19 +5,19 @@ import {
   AGENT_ID_HEADER,
   AGENT_INSTANCE_ENV_VAR,
   AGENT_INSTANCE_HEADER,
-  LEGACY_MCP_SERVER_NAMES,
   MCP_SERVER_NAME,
   TOKEN_ENV_VAR
 } from '../../core/constants.js';
 import { UsageError } from '../../core/errors.js';
 import {
-  bestEffortChmod,
+  atomicWriteFile,
   escapeRegExp,
   escapeTomlString,
   fileExists,
   readTextIfExists,
   unescapeTomlString
 } from '../../core/runtime.js';
+import { knownMcpServerNames } from '../core/names.js';
 import { agentInstanceIdentityPath } from '../identity/device.js';
 
 export function codexTomlSnippet(mcpUrl, identity) {
@@ -35,9 +34,6 @@ ${AGENT_ID_HEADER} = "${escapeTomlString(agentId)}"
     return `${head}${AGENT_INSTANCE_HEADER} = "${escapeTomlString(agentInstanceId)}"
 `;
   }
-  // Without a generated ID (or with envReferenceIdentity's placeholder), read it
-  // from the environment: Codex sends http_headers values verbatim, so a
-  // "\${...}" placeholder there would be literal.
   return `${head}
 [mcp_servers.${MCP_SERVER_NAME}.env_http_headers]
 ${AGENT_INSTANCE_HEADER} = "${AGENT_INSTANCE_ENV_VAR}"
@@ -57,12 +53,178 @@ ${AGENT_INSTANCE_HEADER} = "${escapeTomlString(agentInstanceId)}"
 `;
 }
 
-export async function appendGrokServerConfig(configPath, mcpUrl, identity, force = false) {
-  const snippet = grokTomlSnippet(mcpUrl, identity);
+function normalizeTomlTableKey(rawHeaderBody) {
+  const segments = [];
+  let i = 0;
+  const len = rawHeaderBody.length;
+  while (i < len) {
+    while (i < len && /\s/.test(rawHeaderBody[i])) i += 1;
+    if (i >= len) break;
+    const ch = rawHeaderBody[i];
+    if (ch === '"') {
+      i += 1;
+      let seg = '';
+      while (i < len && rawHeaderBody[i] !== '"') {
+        if (rawHeaderBody[i] === '\\' && i + 1 < len) {
+          seg += rawHeaderBody.slice(i, i + 2);
+          i += 2;
+        } else {
+          seg += rawHeaderBody[i];
+          i += 1;
+        }
+      }
+      if (i >= len) return null;
+      i += 1;
+      segments.push(unescapeTomlString(seg));
+    } else if (ch === "'") {
+      i += 1;
+      let seg = '';
+      while (i < len && rawHeaderBody[i] !== "'") {
+        seg += rawHeaderBody[i];
+        i += 1;
+      }
+      if (i >= len) return null;
+      i += 1;
+      segments.push(seg);
+    } else {
+      let seg = '';
+      while (i < len && !/[\s.]/.test(rawHeaderBody[i])) {
+        seg += rawHeaderBody[i];
+        i += 1;
+      }
+      if (!seg) return null;
+      segments.push(seg);
+    }
+    while (i < len && /\s/.test(rawHeaderBody[i])) i += 1;
+    if (i < len) {
+      if (rawHeaderBody[i] !== '.') return null;
+      i += 1;
+    }
+  }
+  return segments.length > 0 ? segments.join('.') : null;
+}
+
+export function parseTomlTableHeader(line) {
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith('[')) return null;
+  const isArray = trimmed.startsWith('[[');
+  const openLen = isArray ? 2 : 1;
+  let i = openLen;
+  let inQuote = null;
+  while (i < trimmed.length) {
+    const ch = trimmed[i];
+    if (inQuote) {
+      if (inQuote === '"' && ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === inQuote) inQuote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      i += 1;
+      continue;
+    }
+    if (!isArray && ch === ']') {
+      const rest = trimmed.slice(i + 1).trim();
+      if (rest && !rest.startsWith('#')) return null;
+      const normalized = normalizeTomlTableKey(trimmed.slice(openLen, i));
+      return normalized ? { name: normalized, isArray: false } : null;
+    }
+    if (isArray && ch === ']' && trimmed[i + 1] === ']') {
+      const rest = trimmed.slice(i + 2).trim();
+      if (rest && !rest.startsWith('#')) return null;
+      const normalized = normalizeTomlTableKey(trimmed.slice(openLen, i));
+      return normalized ? { name: normalized, isArray: true } : null;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function advanceMultilineStringState(line, currentDelim) {
+  let state = currentDelim;
+  let i = 0;
+  while (i < line.length) {
+    if (state) {
+      if (state === '"""' && line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith(state, i)) {
+        i += 3;
+        while (line[i] === state[0]) i += 1;
+        state = null;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') break;
+    if (line.startsWith('"""', i)) {
+      state = '"""';
+      i += 3;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      state = "'''";
+      i += 3;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < line.length && line[i] !== quote) {
+        if (quote === '"' && line[i] === '\\') i += 2;
+        else i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return state;
+}
+
+function scanTomlTables(content) {
+  const lines = content.split(/\r?\n/);
+  const headers = [];
+  let multilineState = null;
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    if (!multilineState) {
+      const parsed = parseTomlTableHeader(line);
+      if (parsed) {
+        headers.push({ lineIndex: idx, ...parsed });
+      }
+    }
+    multilineState = advanceMultilineStringState(line, multilineState);
+  }
+  return { lines, headers };
+}
+
+export function existingTomlMcpServerName(content) {
+  const { headers } = scanTomlTables(content);
+  const names = knownMcpServerNames();
+  for (const name of names) {
+    const prefix = `mcp_servers.${name}`;
+    if (headers.some((h) => h.name === prefix || h.name.startsWith(`${prefix}.`))) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+async function writeTomlConfigWithSnippet(configPath, snippet, force = false) {
   let existing = await readTextIfExists(configPath);
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const normalizedSnippet = eol === '\r\n' ? snippet.replace(/\r?\n/g, '\r\n') : snippet;
   const existingName = existingTomlMcpServerName(existing);
   if (existingName) {
-    if (existing.includes(snippet.trim())) {
+    if (existing.replace(/\r\n/g, '\n').includes(snippet.trim())) {
       return { unchanged: true, configPath };
     }
     if (existingName !== MCP_SERVER_NAME && !force) {
@@ -70,17 +232,23 @@ export async function appendGrokServerConfig(configPath, mcpUrl, identity, force
     }
     if (existing.trim().length > 0) {
       try {
-        await fs.writeFile(`${configPath}.bak`, existing, { mode: 0o600 });
+        await atomicWriteFile(`${configPath}.bak`, existing, { mode: 0o600 });
       } catch {}
     }
-    existing = removeTomlServerBlocks(existing, knownMcpServerNames());
+    existing = removeTomlServerBlocks(existing, knownMcpServerNames(), eol);
   }
 
-  await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
-  const prefix = existing.trim().length === 0 ? '' : '\n\n';
-  await fs.writeFile(configPath, `${existing.trimEnd()}${prefix}${snippet}\n`, { mode: 0o600 });
-  await bestEffortChmod(configPath, 0o600);
+  const prefix = existing.trim().length === 0 ? '' : `${eol}${eol}`;
+  await atomicWriteFile(configPath, `${existing.trimEnd()}${prefix}${normalizedSnippet.trimEnd()}${eol}`, { mode: 0o600, followSymlink: true });
   return { written: true, configPath };
+}
+
+export async function appendGrokServerConfig(configPath, mcpUrl, identity, force = false) {
+  return await writeTomlConfigWithSnippet(configPath, grokTomlSnippet(mcpUrl, identity), force);
+}
+
+export async function appendTomlServerConfig(configPath, mcpUrl, identity, force = false) {
+  return await writeTomlConfigWithSnippet(configPath, codexTomlSnippet(mcpUrl, identity), force);
 }
 
 export async function codexSmokeReport(configPath, env) {
@@ -156,51 +324,16 @@ export async function removeTomlServerConfig(configPath, options = {}) {
   }
 
   const names = knownMcpServerNames();
-  const hasAny = names.some((name) => existing.includes(`[mcp_servers.${name}]`));
-  if (!hasAny) {
+  if (!existingTomlMcpServerName(existing)) {
     return { removed: false, reason: 'not-found' };
   }
 
   if (!options.preview) {
-    const updated = removeTomlServerBlocks(existing, names);
-    await fs.writeFile(configPath, updated ? `${updated.trimEnd()}\n` : '', { mode: 0o600 });
-    await bestEffortChmod(configPath, 0o600);
+    const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+    const updated = removeTomlServerBlocks(existing, names, eol);
+    await atomicWriteFile(configPath, updated ? `${updated.trimEnd()}${eol}` : '', { mode: 0o600 });
   }
   return { removed: true };
-}
-
-export async function appendTomlServerConfig(configPath, mcpUrl, identity, force = false) {
-  const snippet = codexTomlSnippet(mcpUrl, identity);
-  let existing = await readTextIfExists(configPath);
-  const existingName = existingTomlMcpServerName(existing);
-  if (existingName) {
-    if (existing.includes(snippet.trim())) {
-      return { unchanged: true, configPath };
-    }
-    if (existingName !== MCP_SERVER_NAME && !force) {
-      throw new UsageError(`MCP config already contains [mcp_servers.${existingName}]. Edit ${configPath} manually to avoid duplicate server definitions, or use --force to overwrite.`);
-    }
-    if (existing.trim().length > 0) {
-      try {
-        await fs.writeFile(`${configPath}.bak`, existing, { mode: 0o600 });
-      } catch {}
-    }
-    existing = removeTomlServerBlocks(existing, knownMcpServerNames());
-  }
-
-  await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
-  const prefix = existing.trim().length === 0 ? '' : '\n\n';
-  await fs.writeFile(configPath, `${existing.trimEnd()}${prefix}${snippet}\n`, { mode: 0o600 });
-  await bestEffortChmod(configPath, 0o600);
-  return { written: true, configPath };
-}
-
-function knownMcpServerNames() {
-  return [MCP_SERVER_NAME, ...LEGACY_MCP_SERVER_NAMES];
-}
-
-function existingTomlMcpServerName(content) {
-  return knownMcpServerNames().find((name) => content.includes(`[mcp_servers.${name}]`));
 }
 
 function findTomlServerBlock(content) {
@@ -212,49 +345,39 @@ function findTomlServerBlock(content) {
 }
 
 function tomlServerBlock(content, serverName) {
-  const header = `[mcp_servers.${serverName}]`;
-  const lines = content.split(/\r?\n/);
-  const start = lines.findIndex((line) => line.trim() === header);
-  if (start === -1) {
-    return '';
-  }
-
-  const block = [];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (/^\s*\[/.test(line)) {
-      break;
-    }
-    block.push(line);
-  }
-  return block.join('\n');
+  const targetHeader = `mcp_servers.${serverName}`;
+  const { lines, headers } = scanTomlTables(content);
+  const headerIdx = headers.findIndex((h) => !h.isArray && h.name === targetHeader);
+  if (headerIdx === -1) return '';
+  const startLine = headers[headerIdx].lineIndex + 1;
+  const endLine = headerIdx + 1 < headers.length ? headers[headerIdx + 1].lineIndex : lines.length;
+  return lines.slice(startLine, endLine).join('\n');
 }
 
-function removeTomlServerBlocks(content, names) {
-  const lines = content.split(/\r?\n/);
+function removeTomlServerBlocks(content, names, eol = '\n') {
+  const { lines, headers } = scanTomlTables(content);
+  const headerMap = new Map(headers.map((h) => [h.lineIndex, h]));
   const result = [];
   let skipping = false;
 
-  for (const line of lines) {
-    const tableMatch = line.match(/^\s*\[([^\]]+)\]\s*$/);
-    if (tableMatch) {
-      const tableName = tableMatch[1].trim();
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const header = headerMap.get(idx);
+    if (header) {
       skipping = names.some((name) => {
         const prefix = `mcp_servers.${name}`;
-        return tableName === prefix || tableName.startsWith(`${prefix}.`);
+        return header.name === prefix || header.name.startsWith(`${prefix}.`);
       });
     }
     if (!skipping) {
-      result.push(line);
+      result.push(lines[idx]);
     }
   }
 
-  return result.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  return result.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\n/g, eol);
 }
 
 function tomlStringValue(block, key) {
-  const pattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*"((?:\\\\.|[^"\\\\])*)"\\s*$`, 'm');
+  const pattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*"((?:\\\\.|[^"\\\\])*)"(?:\\s*#.*)?\\s*$`, 'm');
   const match = block.match(pattern);
   return match ? unescapeTomlString(match[1]) : null;
 }
-
