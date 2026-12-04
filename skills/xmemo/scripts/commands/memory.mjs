@@ -163,7 +163,7 @@ export async function handleMemory(ctx) {
       }
 
       console.log(`Memory: ${sanitizeTerminalText(projected.id)} | Path: ${sanitizeTerminalText(projected.path || '(unknown)')} | Version: ${sanitizeTerminalText(projected.version || '(unknown)')}${projected.truncated ? ' [truncated]' : ''}`);
-      console.log(`Content: ${formatMemoryContent(projected.content, options.compact)}`);
+      console.log(`Content: ${options.compact ? formatMemoryContent(projected.content, true) : sanitizeTerminalText(projected.content)}`);
       process.exit(EXIT_CODE.SUCCESS);
     } catch (e) {
       console.error('Read memory failed:', describeError(e));

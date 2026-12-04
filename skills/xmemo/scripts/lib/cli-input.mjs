@@ -22,12 +22,13 @@ const REQUIRED_FLAGS = {
   'cloud-skill-show': ['id|slug'], 'cloud-skill-render': ['id|slug'],
 };
 
+const DEC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const parseDec = (v) => (DEC_RE.test(String(v).trim()) ? Number(v) : NaN);
+
 export function isStdoutTty() {
   const { XMEMO_FORCE_TTY: f, XMEMO_OUTPUT_MODE: m } = process.env;
-  if (f === '1' || f === 'true') return true;
-  if (f === '0' || f === 'false') return false;
-  if (m === 'terminal') return true;
-  if (m === 'json') return false;
+  if (f === '1' || f === 'true' || m === 'terminal') return true;
+  if (f === '0' || f === 'false' || m === 'json') return false;
   return Boolean(process.stdout?.isTTY);
 }
 
@@ -40,9 +41,9 @@ export function readOptionValue(args, index, key, inline) {
     if (!inline) throw new Error(`--${key} requires a value.`);
     return { value: inline, index };
   }
-  const value = args[index + 1];
-  if (value === undefined || value.startsWith('--')) throw new Error(`--${key} requires a value.`);
-  return { value, index: index + 1 };
+  const v = args[index + 1];
+  if (v === undefined || v === '--' || v.startsWith('--') || /^-[A-Za-z]/.test(v)) throw new Error(`--${key} requires a value.`);
+  return { value: v, index: index + 1 };
 }
 
 export function parseArgs(args) {
@@ -60,6 +61,10 @@ export function parseArgs(args) {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg === '--') {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
     if (arg.startsWith('--')) {
       const raw = arg.slice(2);
       const eq = raw.indexOf('=');
@@ -148,7 +153,7 @@ export function validateCommandInput(command, sub, pos, options, flags) {
     if (String(flags.query).length > 500) throw new Error('--query must be at most 500 characters.');
     if (flags.mode !== undefined && !['rrf', 'hybrid', 'lexical', 'semantic'].includes(String(flags.mode))) throw new Error('--mode must be one of: rrf, hybrid, lexical, semantic.');
     if (flags.alpha !== undefined) {
-      const a = Number(flags.alpha);
+      const a = parseDec(flags.alpha);
       if (!Number.isFinite(a) || a < 0 || a > 1) throw new Error('--alpha must be a number between 0 and 1.');
       flags.alpha = a;
     }
@@ -171,13 +176,19 @@ export function validateCommandInput(command, sub, pos, options, flags) {
   for (const k of ['timeline_limit', 'reminder_limit', 'decision_limit']) if (flags[k] !== undefined) flags[k] = parseIntegerInRange(flags[k], `--${k}`, 0, 100);
   if (flags.months !== undefined) flags.months = parsePositiveInteger(flags.months, '--months', 24);
   if (flags.month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(flags.month))) throw new Error('--month must be formatted as YYYY-MM.');
-  for (const m of ['min-amount', 'max-amount']) if (flags[m] !== undefined && (!Number.isFinite(Number(flags[m])) || Number(flags[m]) < 0)) throw new Error(`--${m} must be a finite non-negative number.`);
+  for (const m of ['min-amount', 'max-amount']) {
+    if (flags[m] !== undefined && !(parseDec(flags[m]) >= 0)) throw new Error(`--${m} must be a finite non-negative number.`);
+  }
   if (flags['min-amount'] !== undefined && flags['max-amount'] !== undefined && Number(flags['min-amount']) > Number(flags['max-amount'])) throw new Error('--min-amount must not exceed --max-amount.');
   if (flags.threshold !== undefined) {
-    const t = Number(flags.threshold);
+    const t = parseDec(flags.threshold);
     if (!Number.isFinite(t) || t < 0 || t > 1) throw new Error('--threshold must be a number between 0 and 1.');
   }
-  if (flags.amount !== undefined && !Number.isFinite(Number(flags.amount))) throw new Error('--amount must be numeric.');
+  if (flags.amount !== undefined) {
+    const s = String(flags.amount).trim();
+    if (!(parseDec(s) > 0)) throw new Error('--amount must be a positive numeric value.');
+    flags.amount = s;
+  }
 }
 
 export { readStdin, readStdinContent, readBoundedFile };

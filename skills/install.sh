@@ -76,12 +76,40 @@ fi
 case "$install_dir" in
   /|.|..) fail "refusing unsafe installation destination: $install_dir" ;;
 esac
-if [ -n "$home_dir" ] && [ "$install_dir" = "$home_dir" ]; then
+canon_cwd="$(pwd -P)"
+canon_home=""
+if [ -n "$home_dir" ]; then
+  canon_home="$(cd -- "$home_dir" 2>/dev/null && pwd -P || printf '%s' "$home_dir")"
+fi
+check_parent="$(dirname -- "$install_dir")"
+check_leaf="$(basename -- "$install_dir")"
+if [ -d "$install_dir" ] && [ ! -L "$install_dir" ]; then
+  canon_target="$(cd -- "$install_dir" 2>/dev/null && pwd -P || printf '%s' "$install_dir")"
+elif [ -d "$check_parent" ]; then
+  canon_parent="$(cd -- "$check_parent" 2>/dev/null && pwd -P || printf '%s' "$check_parent")"
+  canon_target="${canon_parent%/}/$check_leaf"
+else
+  case "$install_dir" in
+    /*) canon_target="$install_dir" ;;
+    *) canon_target="${canon_cwd%/}/$install_dir" ;;
+  esac
+fi
+if [ "$canon_target" = "/" ] || [ "$canon_target" = "$canon_cwd" ]; then
+  fail "refusing unsafe installation destination: $install_dir"
+fi
+case "$canon_cwd/" in
+  "$canon_target/"*) fail "refusing to install into an ancestor of current directory: $install_dir" ;;
+esac
+if [ -n "$canon_home" ] && { [ "$install_dir" = "$home_dir" ] || [ "$canon_target" = "$canon_home" ]; }; then
   fail "refusing to install directly into HOME: $install_dir"
 fi
 
 base_url="${XMEMO_BASE_URL:-https://xmemo.dev}"
-case "$base_url" in https://*) ;; *) printf '%s\n' 'XMemo Skill installer requires an HTTPS XMEMO_BASE_URL.' >&2; exit 1 ;; esac
+case "$base_url" in
+  *@*) fail "XMEMO_BASE_URL must not contain credentials (@)." ;;
+  https://*) ;;
+  *) printf '%s\n' 'XMemo Skill installer requires an HTTPS XMEMO_BASE_URL.' >&2; exit 1 ;;
+esac
 package_url="${base_url%/}/v1/skill/package"
 
 if [ -L "$install_dir" ]; then
@@ -115,15 +143,26 @@ trap cleanup 0 HUP INT TERM
 
 mkdir -m 0700 -- "$tmp_dir/extract" || fail "cannot create temporary extraction directory"
 
-effective_url="$(curl --fail --show-error --silent --location --max-redirs 5 --proto '=https' --proto-redir '=https' \
+effective_url="$(curl --fail --show-error --silent --location --globoff --connect-timeout 15 --max-time 120 --max-filesize 33554432 \
+  --max-redirs 5 --proto '=https' --proto-redir '=https' \
   --write-out '%{url_effective}' "$package_url" -o "$tmp_dir/xmemo-skill.tar.gz")" || fail "download failed"
 
+case "$effective_url" in
+  *@*) fail "refusing redirect URL containing credentials" ;;
+esac
 base_host="$(printf '%s' "$base_url" | sed -e 's|^https://||' -e 's|/.*$||' -e 's|:.*$||')"
 eff_host="$(printf '%s' "$effective_url" | sed -e 's|^https://||' -e 's|/.*$||' -e 's|:.*$||')"
 case "$eff_host" in
   "$base_host"|xmemo.dev|*.xmemo.dev|github.com|*.githubusercontent.com) ;;
   *) fail "refusing untrusted redirect host: $eff_host" ;;
 esac
+
+if tar -tvf "$tmp_dir/xmemo-skill.tar.gz" | grep -E '^[lhbcps]' >/dev/null 2>&1; then
+  fail "archive contains disallowed links or special device entries"
+fi
+if tar -tf "$tmp_dir/xmemo-skill.tar.gz" | grep -E '(^/|(^|/)\.\.(/|$))' >/dev/null 2>&1; then
+  fail "archive contains unsafe path traversal entries"
+fi
 
 (cd -- "$tmp_dir" && tar --no-same-owner --no-same-permissions -xzf xmemo-skill.tar.gz -C extract 2>/dev/null || tar -xzf xmemo-skill.tar.gz -C extract) || fail "archive extraction failed"
 if find "$tmp_dir/extract" -type l | grep -q . 2>/dev/null; then

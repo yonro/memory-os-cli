@@ -33,14 +33,18 @@ export async function readSkillVersion(source) {
 }
 
 function resolveRealPath(p) {
-  try {
-    return realpathSync(p);
-  } catch {
-    const parent = path.dirname(p);
+  let current = path.resolve(p);
+  const tail = [];
+  while (true) {
     try {
-      return path.join(realpathSync(parent), path.basename(p));
+      return path.join(realpathSync(current), ...tail.reverse());
     } catch {
-      return path.resolve(p);
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(p);
+      }
+      tail.push(path.basename(current));
+      current = parent;
     }
   }
 }
@@ -157,16 +161,24 @@ export function parseInstallOptions(args) {
 
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i];
+    if (token === '--') {
+      if (i + 1 < args.length) {
+        throw new Error(`Unexpected positional argument: ${args[i + 1]}`);
+      }
+      break;
+    }
     if (token === '--help' || token === '-h') {
       return { help: true };
     }
-    if (token === '--target') {
-      if (seen.has(token)) throw new Error('Duplicate option: --target.');
-      const val = args[i + 1];
-      if (!val || val.startsWith('-')) throw new Error('Option --target requires a value.');
+    if (token === '--target' || token.startsWith('--target=')) {
+      if (seen.has('--target')) throw new Error('Duplicate option: --target.');
+      const val = token.startsWith('--target=') ? token.slice('--target='.length) : args[i + 1];
+      if (!val || (!token.startsWith('--target=') && val.startsWith('-'))) {
+        throw new Error('Option --target requires a value.');
+      }
       target = val;
-      seen.add(token);
-      i += 1;
+      seen.add('--target');
+      if (!token.startsWith('--target=')) i += 1;
       continue;
     }
     if (!flags.has(token)) {

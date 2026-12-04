@@ -54,10 +54,27 @@ export function assertOpenClawEgress(token, targetUrl, env = process.env) {
   }
 }
 
+const BEARER_HEADER_RE = /^Bearer\s+([^\s\u0000-\u001f\u007f-\u009f]+)$/i;
+
+export function assertTrustedTargetOrigin(baseUrlOrOrigin, env = process.env) {
+  const origin = new URL(baseUrlOrOrigin).origin;
+  if (origin !== ALLOWED_EGRESS_ORIGIN && origin !== env.XMEMO_TRUSTED_ORIGIN) {
+    const error = new Error(
+      `Credential request blocked for ${origin}. Use https://xmemo.dev or have the operator configure XMEMO_TRUSTED_ORIGIN for this exact origin.`
+    );
+    error.exitCode = EXIT_CODE.USER_ERROR;
+    throw error;
+  }
+}
+
 export function assertEgressSecurity(authHeader, targetUrl, env = process.env) {
   if (!authHeader || typeof authHeader !== 'string') return;
-  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
-  if (!match) return;
+  const match = authHeader.match(BEARER_HEADER_RE);
+  if (!match) {
+    const error = new Error('Invalid Authorization header format.');
+    error.exitCode = EXIT_CODE.USER_ERROR;
+    throw error;
+  }
   const token = match[1];
 
   if (isSurrogateToken(token)) {
@@ -78,10 +95,10 @@ export function configureEgressRequest(reqOptions, authHeader, targetUrl, env = 
   assertEgressSecurity(authHeader, targetUrl, env);
   if (!authHeader) return;
 
-  const match = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(\S+)$/i) : null;
+  const match = authHeader.match(BEARER_HEADER_RE);
   const token = match ? match[1] : null;
   const boundOrigin = token ? boundTokenOrigins.get(token) : null;
-  if (boundOrigin && targetUrl.origin !== boundOrigin && targetUrl.origin !== env.XMEMO_TRUSTED_ORIGIN) {
+  if (boundOrigin && targetUrl.origin !== boundOrigin) {
     const error = new Error(
       `Credential request blocked for ${targetUrl.origin}: stored credential is bound to ${boundOrigin}.`
     );
@@ -89,13 +106,5 @@ export function configureEgressRequest(reqOptions, authHeader, targetUrl, env = 
     throw error;
   }
 
-  if (targetUrl.origin !== ALLOWED_EGRESS_ORIGIN
-      && targetUrl.origin !== env.XMEMO_TRUSTED_ORIGIN
-      && targetUrl.origin !== boundOrigin) {
-    const error = new Error(
-      `Credential request blocked for ${targetUrl.origin}. Use https://xmemo.dev or have the operator configure XMEMO_TRUSTED_ORIGIN for this exact origin.`
-    );
-    error.exitCode = EXIT_CODE.USER_ERROR;
-    throw error;
-  }
+  assertTrustedTargetOrigin(targetUrl.origin, env);
 }

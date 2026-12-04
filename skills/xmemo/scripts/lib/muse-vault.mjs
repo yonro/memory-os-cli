@@ -44,8 +44,10 @@ export function validateSurrogate(token) {
 
 export function assertSurrogateOrigin(authHeader, targetUrl) {
   if (!authHeader || typeof authHeader !== 'string') return;
-  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
-  if (!match) return;
+  const match = authHeader.match(/^Bearer\s+([^\s\u0000-\u001f\u007f-\u009f]+)$/i);
+  if (!match) {
+    throw new Error('Invalid Authorization header format.');
+  }
   const token = match[1];
   if (!isSurrogateToken(token)) return;
 

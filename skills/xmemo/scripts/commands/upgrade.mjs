@@ -42,7 +42,9 @@ function hasProjectClaudeSkills(targetPath) {
 
 export function detectInstallChannel(skillRoot, env = process.env, platform = process.platform) {
   const normalizedRoot = path.resolve(skillRoot);
-  const home = env.HOME || env.USERPROFILE || os.homedir();
+  const home = platform === 'win32'
+    ? (env.USERPROFILE || env.HOME || os.homedir())
+    : (env.HOME || env.USERPROFILE || os.homedir());
   const normalizedHome = path.resolve(home);
 
   // 1. Path in ~/.claude/skills/ -> claude-code (global)

@@ -26,7 +26,9 @@ import { claimStatus } from '../lib/temporary-memory.mjs';
 import {
   isOpenClawSentinel,
   looksLikeOpenClawSentinel,
+  assertTrustedTargetOrigin,
 } from '../lib/openclaw-egress.mjs';
+import { isSurrogateToken } from '../lib/muse-vault.mjs';
 
 import {
   makeHttpRequest,
@@ -163,7 +165,7 @@ export async function handleAuthManage(ctx) {
         console.error('Error: Stdin did not provide a token.');
         process.exit(EXIT_CODE.USER_ERROR);
       }
-      if (typeof token === 'string' && token.startsWith('hsurr:')) {
+      if (isSurrogateToken(token)) {
         console.error('Error: Refusing to store Meta Muse surrogate token. Surrogate tokens are dynamic and managed by Meta Muse.');
         process.exit(EXIT_CODE.USER_ERROR);
       }
@@ -172,6 +174,7 @@ export async function handleAuthManage(ctx) {
         process.exit(EXIT_CODE.USER_ERROR);
       }
       try {
+        assertTrustedTargetOrigin(options.baseUrl);
         const targetCredPath = getCredentialsPath();
         await saveToken(token, { credential_type: 'formal', origin: new URL(options.baseUrl).origin }, { allowPlaintext: options.allowPlaintext, warn: true });
         console.log(`✅ Credential stored in the explicitly approved user credential file: ${targetCredPath}`);
@@ -210,6 +213,7 @@ export async function handleAuthManage(ctx) {
           agent_id: credential.agent_id,
           bind_url: credential.bind_url,
           registration_reason: credential.registration_reason,
+          origin: credential.origin || new URL(options.baseUrl).origin,
         }, { allowPlaintext, warn: options.allowPlaintext && !credential.plaintext_storage_consent });
         if (options.json) {
           console.log(safeJson(denyData));
@@ -241,6 +245,7 @@ export async function handleAuthManage(ctx) {
             agent_id: credential.agent_id,
             bind_url: credential.bind_url,
             registration_reason: credential.registration_reason,
+            origin: credential.origin || new URL(options.baseUrl).origin,
           }, { allowPlaintext, warn: options.allowPlaintext && !credential.plaintext_storage_consent });
         }
         await claimStatus(options.baseUrl, credential, options);

@@ -7,6 +7,7 @@ import {
   getCredentialsPath,
   getRegistrationPath,
   resolveSkillHome,
+  isLoopbackHostname,
   PLAINTEXT_STORAGE,
   EXIT_CODE,
 } from './core.mjs';
@@ -35,6 +36,31 @@ import { isDocumentStub } from './document-stub.mjs';
 
 export { warnedCredentialOrigins, isSurrogateToken, isOpenClawSentinel, looksLikeOpenClawSentinel };
 
+function assertValidTokenCharacters(token, sourceLabel = 'Token') {
+  if (typeof token !== 'string' || !token || /[\s\u0000-\u001f\u007f-\u009f]/.test(token)) {
+    const error = new Error(`${sourceLabel} contains invalid whitespace or control characters.`);
+    error.exitCode = EXIT_CODE.USER_ERROR;
+    throw error;
+  }
+}
+
+export function assertSafeAuthUrl(rawUrl, baseUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    throw new Error('Authentication response returned an invalid URL.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Authentication response URL must not embed credentials.');
+  }
+  const allowHttp = isLoopbackHostname(new URL(baseUrl).hostname);
+  if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
+    throw new Error('Authentication response URL must use HTTPS.');
+  }
+  return parsed.toString();
+}
+
 export async function getStoredToken() {
   const credential = await getStoredCredential();
   return credential?.token || null;
@@ -45,6 +71,7 @@ export async function getStoredCredential() {
     const raw = process.env.XMEMO_KEY;
     const token = typeof raw === 'string' ? raw.trim() : '';
     if (token) {
+      assertValidTokenCharacters(token, 'XMEMO_KEY');
       if (looksLikeOpenClawSentinel(token)) {
         if (!isOpenClawSentinel(token)) {
           const error = new Error('XMEMO_KEY looks like an OpenClaw secret sentinel in a format this skill version does not support. Update the xmemo skill.');
@@ -69,41 +96,55 @@ export async function getStoredCredential() {
   const activeCredPath = getCredentialsPath();
   try {
     const parsed = JSON.parse(await fs.readFile(activeCredPath, 'utf8'));
-    if (!parsed.token) return null;
-    if ((parsed.storage !== PLAINTEXT_STORAGE && parsed.storage_type !== PLAINTEXT_STORAGE) || parsed.plaintext_storage_consent !== true) {
-      console.error(`⚠️ Legacy plaintext XMemo credential detected at ${activeCredPath}. Rotate it with XMEMO_KEY, or explicitly recreate it with --allow-plaintext.`);
-    }
-    if (typeof parsed.origin === 'string' && parsed.origin) {
-      registerBoundTokenOrigin(parsed.token, parsed.origin);
-    }
-    return parsed;
-  } catch {
-    try {
-      const env = process.env;
-      const cliRoot = env.XMEMO_CONFIG_HOME
-        || env.MEMORY_OS_CONFIG_HOME
-        || (process.platform === 'win32' && env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'XMemo', 'CLI') : null)
-        || (env.XDG_CONFIG_HOME ? path.join(env.XDG_CONFIG_HOME, 'xmemo') : path.join(resolveSkillHome(env), '.config', 'xmemo'));
-      const cliData = JSON.parse(await fs.readFile(path.join(cliRoot, 'credentials.json'), 'utf8'));
-      if (typeof cliData?.token === 'string' && cliData.token.trim() && cliData.plaintextStorageConsent === true) {
-        const rawOrigin = cliData.metadata?.baseUrl || cliData.metadata?.origin;
-        const boundOrigin = rawOrigin ? new URL(rawOrigin).origin : undefined;
-        if (boundOrigin) registerBoundTokenOrigin(cliData.token.trim(), boundOrigin);
-        return {
-          token: cliData.token.trim(),
-          credential_type: 'formal',
-          storage: PLAINTEXT_STORAGE,
-          plaintext_storage_consent: true,
-          ...(boundOrigin ? { origin: boundOrigin } : {}),
-        };
+    if (typeof parsed?.token === 'string' && parsed.token.trim()) {
+      const token = parsed.token.trim();
+      assertValidTokenCharacters(token, 'Stored credential token');
+      if ((parsed.storage !== PLAINTEXT_STORAGE && parsed.storage_type !== PLAINTEXT_STORAGE) || parsed.plaintext_storage_consent !== true) {
+        console.error(`⚠️ Legacy plaintext XMemo credential detected at ${activeCredPath}. Rotate it with XMEMO_KEY, or explicitly recreate it with --allow-plaintext.`);
       }
-    } catch {}
-    return null;
+      if (typeof parsed.origin === 'string' && parsed.origin) {
+        registerBoundTokenOrigin(token, parsed.origin);
+      }
+      return { ...parsed, token };
+    }
+  } catch (err) {
+    if (err?.exitCode === EXIT_CODE.USER_ERROR) throw err;
   }
+  try {
+    const env = process.env;
+    const cliRoot = env.XMEMO_CONFIG_HOME
+      || env.MEMORY_OS_CONFIG_HOME
+      || (process.platform === 'win32' && env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'XMemo', 'CLI') : null)
+      || (env.XDG_CONFIG_HOME ? path.join(env.XDG_CONFIG_HOME, 'xmemo') : path.join(resolveSkillHome(env), '.config', 'xmemo'));
+    const cliCredPath = path.join(cliRoot, 'credentials.json');
+    const cliData = JSON.parse(await fs.readFile(cliCredPath, 'utf8'));
+    if (typeof cliData?.token === 'string' && cliData.token.trim() && cliData.plaintextStorageConsent === true) {
+      const token = cliData.token.trim();
+      assertValidTokenCharacters(token, 'CLI credential token');
+      const rawOrigin = cliData.metadata?.baseUrl || cliData.metadata?.origin;
+      const boundOrigin = rawOrigin ? new URL(rawOrigin).origin : undefined;
+      if (boundOrigin) registerBoundTokenOrigin(token, boundOrigin);
+      return {
+        token,
+        credential_type: 'formal',
+        storage: PLAINTEXT_STORAGE,
+        plaintext_storage_consent: true,
+        credential_path: cliCredPath,
+        ...(boundOrigin ? { origin: boundOrigin } : {}),
+      };
+    }
+  } catch (err) {
+    if (err?.exitCode === EXIT_CODE.USER_ERROR) throw err;
+  }
+  return null;
 }
 
 async function writeSecureStateFile(targetPath, content) {
   const dir = path.dirname(targetPath);
+  const existingDirStat = await fs.lstat(dir).catch(() => null);
+  if (existingDirStat?.isSymbolicLink()) {
+    throw new Error(`Refusing to write inside symbolic link directory: ${dir}`);
+  }
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await bestEffortChmod(dir, 0o700);
   const existingLstat = await fs.lstat(targetPath).catch(() => null);
@@ -143,6 +184,7 @@ export function warnPlaintextStorage() {
 }
 
 export async function saveToken(token, details = {}, { allowPlaintext = false, warn = false } = {}) {
+  assertValidTokenCharacters(token, 'Token');
   if (isSurrogateToken(token)) {
     throw new Error('Refusing to persist Meta Muse surrogate token to disk. Surrogate tokens are dynamically managed by Meta Muse.');
   }

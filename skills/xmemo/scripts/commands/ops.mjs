@@ -9,6 +9,7 @@ import {
 
 import {
   makeHttpRequest,
+  skillEndpointUrl,
   parseJsonResponse,
   extractRequestId,
   extractId,
@@ -20,6 +21,7 @@ import {
   formatMemoryContent,
   describeError,
 } from '../lib/api.mjs';
+import { flushJsonAndExit } from '../lib/document-stub.mjs';
 
 import {
   printAuthErrorHint,
@@ -73,7 +75,7 @@ function discoveryFailureCode(error) {
 }
 
 async function fetchDoctorDiscovery(baseUrl, timeoutMs) {
-  const discoveryUrl = new URL(REST_ROUTES.agentDiscovery, baseUrl).toString();
+  const discoveryUrl = skillEndpointUrl(baseUrl, REST_ROUTES.agentDiscovery).toString();
 
   const attempt = async () => {
     const res = await makeHttpRequest(baseUrl, REST_ROUTES.agentDiscovery, 'GET', null, {}, timeoutMs);
@@ -156,10 +158,10 @@ export async function handleOps(ctx) {
       }
       if (options.json) {
         await checkUpdate(ctx);
-        console.log(safeJson(withDoctorDiagnostics(data, discovery, doctorNextAction({
+        return flushJsonAndExit(withDoctorDiagnostics(data, discovery, doctorNextAction({
           credential,
           anonymous: options.anonymous,
-        }))));
+        })), EXIT_CODE.SUCCESS);
       } else {
         const authentication = options.anonymous
           ? 'Not checked (anonymous mode)'
@@ -188,11 +190,7 @@ export async function handleOps(ctx) {
   if (command === 'save-state' || command === 'state-save') opName = 'state-save';
   if (command === 'restore-state' || command === 'state-restore') opName = 'state-restore';
   if (command === 'expense-delete' || command === 'ledger-delete') opName = 'expense-delete';
-  let opArgs = opName === 'expense-delete' ? { id: flags.id } : flags;
-  if (opName === 'update' && (flags['memory-type'] !== undefined || flags.memory_type !== undefined)) {
-    const { 'memory-type': dashedType, ...restFlags } = flags;
-    opArgs = { ...restFlags, memory_type: String(dashedType !== undefined ? dashedType : flags.memory_type).trim() };
-  }
+  const opArgs = opName === 'expense-delete' ? { id: flags.id } : flags;
 
   try {
     const discovery = command === 'doctor' && options.json
@@ -227,14 +225,13 @@ export async function handleOps(ctx) {
       if (succeeded && opName === 'doctor') {
         await checkUpdate(ctx);
       }
-      console.log(safeJson(output));
       if (succeeded) {
-        process.exit(EXIT_CODE.SUCCESS);
+        return flushJsonAndExit(output, EXIT_CODE.SUCCESS);
       }
       const failureExitCode = isDoctorAuthInvalid
         ? EXIT_CODE.AUTH_ERROR
         : (resolvedFailure?.exitCode ?? exitCodeForHttpStatus(res.statusCode));
-      process.exit(failureExitCode);
+      return flushJsonAndExit(output, failureExitCode);
     }
 
     if (!succeeded) {

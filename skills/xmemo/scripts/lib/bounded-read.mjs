@@ -133,7 +133,7 @@ export async function readBoundedFile(filePath, options = {}) {
   }
   let handle;
   try {
-    handle = await fs.open(filePath, 'r');
+    handle = await fs.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   } catch (err) {
     throw new Error(`Failed to read file '${filePath}': ${err.message}`);
   }
@@ -142,7 +142,9 @@ export async function readBoundedFile(filePath, options = {}) {
   const chunkBuf = Buffer.alloc(65536);
   try {
     const openedStats = await handle.stat();
-    if (!openedStats.isFile() || (stats.ino && openedStats.ino && stats.ino !== openedStats.ino)) {
+    if (!openedStats.isFile()
+      || (stats.ino && openedStats.ino && stats.ino !== openedStats.ino)
+      || (stats.dev && openedStats.dev && stats.dev !== openedStats.dev)) {
       throw new Error('file changed after validation; retry with a stable regular file.');
     }
     while (true) {

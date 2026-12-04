@@ -100,14 +100,17 @@ $fullTarget = [System.IO.Path]::GetFullPath($installDir)
 $rootPath = [System.IO.Path]::GetPathRoot($fullTarget)
 $cwdFull = [System.IO.Path]::GetFullPath((Get-Location).Path)
 $homeFull = [System.IO.Path]::GetFullPath($targetInfo.HomeDir)
+$targetWithSep = $fullTarget.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+$cwdWithSep = $cwdFull.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
 
-if ($fullTarget -eq $rootPath -or $fullTarget -eq $cwdFull -or $fullTarget -eq $homeFull) {
+if ($fullTarget -eq $rootPath -or $fullTarget -eq $cwdFull -or $fullTarget -eq $homeFull -or $cwdWithSep.StartsWith($targetWithSep, [System.StringComparison]::OrdinalIgnoreCase)) {
   throw "Refusing unsafe installation destination: $installDir"
 }
 
 $baseUrl = if ($env:XMEMO_BASE_URL) { $env:XMEMO_BASE_URL.TrimEnd('/') } else { 'https://xmemo.dev' }
 $packageUrl = [Uri]"$baseUrl/v1/skill/package"
 if ($packageUrl.Scheme -ne 'https') { throw 'XMemo Skill installer requires an HTTPS XMEMO_BASE_URL.' }
+if ($packageUrl.UserInfo) { throw 'XMEMO_BASE_URL must not contain embedded credentials.' }
 
 if (Test-Path -LiteralPath $fullTarget) {
   $existingItem = Get-Item -LiteralPath $fullTarget -Force
@@ -137,6 +140,8 @@ $tempDir = Join-Path $tempBase "xmemo-skill.$PID.$nonce"
 $handler = [System.Net.Http.HttpClientHandler]::new()
 $handler.AllowAutoRedirect = $false
 $client = [System.Net.Http.HttpClient]::new($handler)
+$client.Timeout = [TimeSpan]::FromSeconds(120)
+$maxArchiveBytes = 33554432
 try {
   $extractDir = Join-Path $tempDir 'extract'
   New-Item -ItemType Directory -Path $tempDir | Out-Null
@@ -152,6 +157,7 @@ try {
       $nextUri = [Uri]::new($uri, $response.Headers.Location)
       $response.Dispose()
       if ($nextUri.Scheme -ne 'https') { throw 'Refusing a non-HTTPS redirect.' }
+      if ($nextUri.UserInfo) { throw 'Refusing redirect URL containing embedded credentials.' }
       if (-not (Test-TrustedRedirectHost -CandidateHost $nextUri.Host -BaseHost $packageUrl.Host)) {
         throw "Refusing untrusted redirect host: $($nextUri.Host)"
       }
@@ -159,14 +165,35 @@ try {
       continue
     }
     if (-not $response.IsSuccessStatusCode) { throw "Download failed: HTTP $([int]$response.StatusCode)" }
+    if ($response.Content.Headers.ContentLength -and $response.Content.Headers.ContentLength -gt $maxArchiveBytes) {
+      $response.Dispose()
+      throw 'Skill archive exceeds 32 MiB safety limit.'
+    }
     $stream = [System.IO.File]::Create($archivePath)
     try { $response.Content.CopyToAsync($stream).GetAwaiter().GetResult() } finally { $stream.Dispose(); $response.Dispose() }
+    if ((Get-Item -LiteralPath $archivePath).Length -gt $maxArchiveBytes) {
+      throw 'Skill archive exceeds 32 MiB safety limit.'
+    }
     $downloaded = $true
     break
   }
   if (-not $downloaded) { throw 'Too many redirects.' }
 
   $tarCmd = if (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) { 'tar.exe' } else { 'tar' }
+  $tarListing = @(& $tarCmd -tvf $archivePath)
+  if ($LASTEXITCODE -ne 0) { throw 'Archive inspection failed.' }
+  foreach ($line in $tarListing) {
+    if ($line -match '^[lhbcps]') {
+      throw 'Archive contains disallowed symbolic links, hardlinks, or device entries.'
+    }
+  }
+  $tarNames = @(& $tarCmd -tf $archivePath)
+  if ($LASTEXITCODE -ne 0) { throw 'Archive path listing failed.' }
+  foreach ($entryName in $tarNames) {
+    if ($entryName -match '(^[/\\]|^[A-Za-z]:|(^|[/\\])\.\.([/\\]|$))') {
+      throw "Archive contains unsafe path traversal entry: $entryName"
+    }
+  }
   & $tarCmd -xzf $archivePath -C $extractDir
   if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed.' }
 

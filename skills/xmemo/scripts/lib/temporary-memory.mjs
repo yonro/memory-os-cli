@@ -48,6 +48,7 @@ export async function requestTemporaryMemoryOperation(command, options, flags, c
         bind_url: credential.bind_url,
         registration_reason: credential.registration_reason,
         pending_confirmation_token: challenge.confirmation_token,
+        origin: credential.origin || new URL(options.baseUrl).origin,
       };
       await saveToken(credential.token, pending, { allowPlaintext, warn: options.allowPlaintext && !credential.plaintext_storage_consent });
       if (options.json) console.log(safeJson(data));
@@ -91,7 +92,11 @@ export async function claimStatus(baseUrl, credential, options) {
     throw err;
   }
   if (typeof data.formal_token === 'string' && data.formal_token) {
-    await saveToken(data.formal_token, { credential_type: 'formal', agent_id: credential.agent_id }, {
+    await saveToken(data.formal_token, {
+      credential_type: 'formal',
+      agent_id: credential.agent_id,
+      origin: credential.origin || new URL(baseUrl).origin,
+    }, {
       allowPlaintext: plaintextStorageAllowed(options, credential),
       warn: options.allowPlaintext && !credential.plaintext_storage_consent,
     });
