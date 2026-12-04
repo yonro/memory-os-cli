@@ -22,6 +22,7 @@ import {
   resolveCredentialToken,
   storeTokenValue
 } from '../network/auth.js';
+import { isSurrogateToken, looksLikeOpenClawSentinel } from '../shared/origin-guard.js';
 
 // --- OpenClaw Recipe ---
 
@@ -336,10 +337,12 @@ export async function hermesSetupRecipe({ setupPlan, optionArgs, io, dryRun, ide
 
   const credential = await resolveHermesCredential(io, hermesEnvPath);
   const storedCredential = await readStoredCredential(io.env);
+  const isDynamicSentinel = Boolean(credential.token) && (isSurrogateToken(credential.token) || looksLikeOpenClawSentinel(credential.token));
   const shouldBackfillSharedCredential = credential.token
+    && !isDynamicSentinel
     && credential.source === 'hermes-env'
     && !storedCredential.token;
-  const shouldWriteHermesEnv = Boolean(credential.token) && !noEnvSync;
+  const shouldWriteHermesEnv = Boolean(credential.token) && !isDynamicSentinel && !noEnvSync;
 
   const hermesPluginArgs = ['plugins', 'install', 'xmemo', ...(force ? ['--force'] : [])];
   const pipArgs = ['-m', 'pip', 'install', `${HERMES_PLUGIN_PACKAGE}==${PINNED_HERMES_PLUGIN_VERSION}`];

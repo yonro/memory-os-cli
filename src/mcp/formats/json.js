@@ -132,7 +132,7 @@ function serverConfigFromDefinition(definition, mcpUrl, identity, options = {}) 
     const headers = headersForDefinition(definition, identity);
     return auth === 'key'
       ? { url: mcpUrl, headers: { ...headers, Authorization: 'Bearer ${XMEMO_KEY}' } }
-      : { url: mcpUrl, headers, oauth: { oauthScopes: ['memory:read', 'knowledge:read'] } };
+      : { url: mcpUrl, headers, oauth: { oauthScopes: ['memory:read', 'memory:write', 'knowledge:read'] } };
   }
   if (definition.serverKind === 'mcp-remote-command') {
     return mcpRemoteCommandJsonServerConfig(mcpUrl, identity);

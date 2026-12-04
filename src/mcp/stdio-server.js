@@ -15,7 +15,7 @@ import { assertCredentialOrigin } from '../api/service-context.js';
 import { CLI_VERSION, DEFAULT_SERVICE_URL, TOKEN_ENV_VAR } from '../core/constants.js';
 import { credentialsPath, readStoredCredential } from '../network/auth.js';
 import { endpointUrl } from '../network/http.js';
-import { isLoopbackHostname } from '../shared/origin-guard.js';
+import { isLoopbackHostname, isSurrogateToken, looksLikeOpenClawSentinel } from '../shared/origin-guard.js';
 
 // ---------------------------------------------------------------------------
 // Static tool metadata — returned when remote is unreachable or unauthenticated
@@ -612,6 +612,10 @@ const REMOTE_RETRY_COOLDOWN_MS = 2_000;
 // Stdio transport
 // ---------------------------------------------------------------------------
 
+function requestMapKey(id) {
+  return `${typeof id}:${String(id)}`;
+}
+
 /**
  * Start the stdio MCP server. Reads newline-delimited JSON-RPC from stdin,
  * writes responses to stdout.
@@ -646,7 +650,8 @@ export async function startStdioServer(env = process.env, options = {}) {
     probed: false,
     probeInitializeResult: null,
     remoteCooldownUntil: 0,
-    inFlightRequests: new Map()
+    inFlightRequests: new Map(),
+    cancelledRequests: new Set()
   };
 
   await refreshContextAuth(ctx);
@@ -667,9 +672,12 @@ export async function startStdioServer(env = process.env, options = {}) {
     }
 
     // Handle notifications/cancelled out-of-band so it can abort an active request in the queue
-    if (parsed && !Array.isArray(parsed) && (parsed.id === undefined || parsed.id === null) && parsed.method === 'notifications/cancelled') {
-      if (parsed.params?.requestId !== undefined) {
-        const activeController = ctx.inFlightRequests.get(String(parsed.params.requestId));
+    if (parsed && !Array.isArray(parsed) && parsed.jsonrpc === '2.0' && !('id' in parsed) && parsed.method === 'notifications/cancelled') {
+      const reqId = parsed.params?.requestId;
+      if (reqId !== undefined && reqId !== null && (typeof reqId === 'string' || typeof reqId === 'number')) {
+        const key = requestMapKey(reqId);
+        ctx.cancelledRequests.add(key);
+        const activeController = ctx.inFlightRequests.get(key);
         if (activeController) {
           activeController.abort();
         }
@@ -808,8 +816,13 @@ async function refreshContextAuth(ctx) {
   if (ctx.token) {
     const hasBoundOrigin = Boolean(ctx.credential?.metadata?.baseUrl || ctx.credential?.metadata?.origin);
     const isLoopbackTarget = isLoopbackHostname(new URL(ctx.baseUrl).hostname);
-    const allowLegacyUnbound = !hasBoundOrigin && ctx.tokenSource === 'credential-file' && isLoopbackTarget;
-    if (!allowLegacyUnbound) {
+    const isSpecialCredential = isSurrogateToken(ctx.token) || looksLikeOpenClawSentinel(ctx.token);
+    const allowSandboxedLoopbackFixture = !isSpecialCredential
+      && !hasBoundOrigin
+      && ctx.tokenSource === 'credential-file'
+      && isLoopbackTarget
+      && (ctx.env.XMEMO_ALLOW_LEGACY_CREDENTIAL === '1' || Boolean(ctx.env.XMEMO_CONFIG_HOME));
+    if (!allowSandboxedLoopbackFixture) {
       try {
         assertCredentialOrigin({
           baseUrl: ctx.baseUrl,
@@ -852,12 +865,20 @@ async function processSingleMessage(request, ctx) {
 // ---------------------------------------------------------------------------
 
 async function handleRequest(request, ctx) {
-  const { method, id, params } = request;
+  const { jsonrpc, method, id, params } = request;
+  const hasIdProp = Object.prototype.hasOwnProperty.call(request, 'id') && id !== undefined;
+  const validResponseId = typeof id === 'string' || typeof id === 'number' ? id : null;
 
-  // Notifications (no id) — no response needed
-  if (id === undefined || id === null) {
-    if (method === 'notifications/cancelled' && params?.requestId !== undefined) {
-      const activeController = ctx.inFlightRequests.get(String(params.requestId));
+  if (jsonrpc !== '2.0' || typeof method !== 'string' || !method) {
+    return makeError(validResponseId, -32600, 'Invalid Request');
+  }
+
+  // Notifications (no id property) — no response needed
+  if (!hasIdProp) {
+    if (method === 'notifications/cancelled' && params?.requestId !== undefined && params?.requestId !== null) {
+      const key = requestMapKey(params.requestId);
+      ctx.cancelledRequests.add(key);
+      const activeController = ctx.inFlightRequests.get(key);
       if (activeController) {
         activeController.abort();
       }
@@ -868,8 +889,8 @@ async function handleRequest(request, ctx) {
     return null;
   }
 
-  if (typeof method !== 'string' || !method) {
-    return makeError(id, -32600, 'Invalid Request: missing method');
+  if (id === null || (typeof id !== 'string' && typeof id !== 'number')) {
+    return makeError(null, -32600, 'Invalid Request: invalid id');
   }
 
   switch (method) {
@@ -1040,7 +1061,7 @@ async function handleToolsCall(id, params, ctx) {
 // ---------------------------------------------------------------------------
 
 export function parseSseJsonRpcMessage(sseText, requestId) {
-  const normalized = String(sseText ?? '').replace(/\r\n/g, '\n');
+  const normalized = String(sseText ?? '').replace(/\r\n|\r/g, '\n');
   const rawEvents = normalized.split(/\n\n+/);
   const parsedMessages = [];
 
@@ -1070,27 +1091,38 @@ export function parseSseJsonRpcMessage(sseText, requestId) {
   if (parsedMessages.length === 0) {
     return makeError(requestId, -32603, 'Empty SSE response');
   }
-  const exactMatch = parsedMessages.find((m) => m.id !== undefined && String(m.id) === String(requestId));
-  if (exactMatch) return exactMatch;
-  const anyResponse = [...parsedMessages].reverse().find((m) => 'result' in m || 'error' in m);
-  return anyResponse ?? parsedMessages[parsedMessages.length - 1];
+  const responseMessages = parsedMessages.filter((m) => 'result' in m || 'error' in m);
+  if (responseMessages.length === 0) {
+    return makeError(requestId, -32603, 'No JSON-RPC response in SSE stream');
+  }
+  const strictMatch = responseMessages.find((m) => m.id === requestId);
+  if (strictMatch) return strictMatch;
+  const looseMatch = responseMessages.find((m) => m.id !== undefined && String(m.id) === String(requestId));
+  return looseMatch ?? responseMessages[responseMessages.length - 1];
 }
 
 async function parseRemoteJsonRpcResponse(response, requestId) {
+  if (response.status === 202 || response.status === 204) return null;
   const contentType = response.headers.get('content-type') || '';
+  const text = await response.text();
+  if (!text.trim()) return null;
   if (contentType.includes('text/event-stream')) {
-    const text = await response.text();
     return parseSseJsonRpcMessage(text, requestId);
   }
-  return await response.json();
+  return JSON.parse(text);
 }
 
 async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
-  const requestKey = request.id !== undefined && request.id !== null ? String(request.id) : null;
+  const hasRequestId = request.id !== undefined && request.id !== null;
+  const requestKey = hasRequestId ? requestMapKey(request.id) : null;
+  if (requestKey && ctx.cancelledRequests.has(requestKey)) {
+    ctx.cancelledRequests.delete(requestKey);
+    return makeError(request.id, -32800, 'Request cancelled');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   if (timer.unref) timer.unref();
-  if (requestKey) {
+  if (requestKey !== null) {
     ctx.inFlightRequests.set(requestKey, controller);
   }
 
@@ -1120,7 +1152,7 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
         ctx.probeInitializeResult = null;
         ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
         return makeError(request.id, -32002,
-          'Authentication failed (HTTP 401). Verify your token: xmemo auth status --verify'
+          'Authentication failed (HTTP 401). Verify your token: xmemo account status --verify'
         );
       }
       if (response.status === 404 && ctx.sessionId && request.method !== 'initialize') {
@@ -1141,36 +1173,17 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
     }
     return result;
   } catch (error) {
-    if (controller.signal.aborted && !ctx.inFlightRequests.has(requestKey ?? '')) {
+    if (controller.signal.aborted && requestKey !== null && ctx.cancelledRequests.has(requestKey)) {
+      ctx.cancelledRequests.delete(requestKey);
       return makeError(request.id, -32800, 'Request cancelled');
     }
     ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
     return makeError(request.id, -32603, `Remote request failed: ${error.message}`);
   } finally {
     clearTimeout(timer);
-    if (requestKey) {
+    if (requestKey !== null) {
       ctx.inFlightRequests.delete(requestKey);
     }
-  }
-}
-
-async function closeRemoteSession(ctx) {
-  if (!ctx.sessionId || !ctx.token || ctx.originError) return;
-  try {
-    await ctx.fetchImpl(ctx.mcpUrl, {
-      method: 'DELETE',
-      headers: {
-        authorization: `Bearer ${ctx.token}`,
-        'mcp-session-id': ctx.sessionId,
-        'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(1500)
-    });
-  } catch {
-    // Best-effort session cleanup on exit
-  } finally {
-    ctx.sessionId = null;
   }
 }
 

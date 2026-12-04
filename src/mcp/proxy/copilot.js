@@ -37,7 +37,7 @@ export async function removeCopilotMcpConfig(configPath, options = {}) {
   }
 
   if (!options.preview) {
-    await atomicWriteFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
+    await atomicWriteFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600, followSymlink: true });
   }
   return { removed: true };
 }
@@ -55,7 +55,7 @@ export async function mergeCopilotMcpConfig(configPath, proxyUrl, force = false)
   }
 
   const existingName = existingJsonMcpServerName(parsed.mcpServers);
-  if (existingName && !force) {
+  if (existingName && existingName !== MCP_SERVER_NAME && !force) {
     throw new UsageError(`MCP config already contains mcpServers.${existingName}. Edit ${configPath} manually to avoid duplicate server definitions, or use --force to overwrite.`);
   }
   if (existingName && existingName !== MCP_SERVER_NAME && force) {

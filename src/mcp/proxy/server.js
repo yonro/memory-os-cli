@@ -29,12 +29,11 @@ const UPSTREAM_TIMEOUT_MS = 30_000;
 
 function verifyBearerTokenConstantTime(headerValue, expectedToken) {
   if (typeof headerValue !== 'string' || !expectedToken) return false;
-  const match = headerValue.match(/^Bearer\s+(\S+)$/i);
+  const match = headerValue.match(/^Bearer\s+([^\s\u0000-\u001f\u007f]+)$/i);
   if (!match) return false;
-  const suppliedBuf = Buffer.from(match[1], 'utf8');
-  const expectedBuf = Buffer.from(expectedToken, 'utf8');
-  if (suppliedBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(suppliedBuf, expectedBuf);
+  const suppliedDigest = crypto.createHash('sha256').update(match[1], 'utf8').digest();
+  const expectedDigest = crypto.createHash('sha256').update(expectedToken, 'utf8').digest();
+  return crypto.timingSafeEqual(suppliedDigest, expectedDigest);
 }
 
 function isAllowedLoopbackHostHeader(hostHeader, boundPort) {
@@ -101,8 +100,10 @@ export async function mcpProxyCommand(args, io, { agentIdentity }) {
       if (!response.headersSent) {
         response.statusCode = 502;
         response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ error: 'mcp_proxy_error', message: 'Upstream MCP request failed.' }));
+      } else {
+        response.destroy(error);
       }
-      response.end(JSON.stringify({ error: 'mcp_proxy_error', message: 'Upstream MCP request failed.' }));
     }
   });
 
@@ -176,9 +177,33 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
     response.end(JSON.stringify({ error: 'not_found' }));
     return;
   }
+  if (request.method === 'DELETE') {
+    const deleteHeaders = {
+      authorization: `Bearer ${token}`,
+      [AGENT_ID_HEADER]: identity.agentId,
+      [AGENT_INSTANCE_HEADER]: identity.agentInstanceId,
+      'user-agent': `XMemo-CLI-Proxy/${CLI_VERSION} (+https://github.com/yonro/memory-os-cli)`
+    };
+    const delSessionId = request.headers['mcp-session-id'];
+    if (delSessionId) {
+      const cleanSession = Array.isArray(delSessionId) ? delSessionId[0] : delSessionId;
+      if (typeof cleanSession === 'string' && !/[\r\n]/.test(cleanSession)) {
+        deleteHeaders['mcp-session-id'] = cleanSession;
+      }
+    }
+    const delUpstream = await io.fetch(mcpUrl, {
+      method: 'DELETE',
+      headers: deleteHeaders,
+      redirect: 'error',
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+    });
+    response.statusCode = delUpstream.status;
+    response.end();
+    return;
+  }
   if (request.method !== 'POST') {
     response.statusCode = 405;
-    response.setHeader('allow', 'POST');
+    response.setHeader('allow', 'POST, DELETE');
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify({ error: 'method_not_allowed' }));
     return;
@@ -199,8 +224,10 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
   } catch (error) {
     if (error instanceof UsageError) {
       response.statusCode = 413;
+      response.setHeader('connection', 'close');
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ error: 'payload_too_large', message: error.message }));
+      request.destroy?.();
       return;
     }
     throw error;

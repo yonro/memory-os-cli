@@ -144,19 +144,20 @@ export function parseTomlTableHeader(line) {
   return null;
 }
 
-function advanceMultilineStringState(line, currentDelim) {
-  let state = currentDelim;
+function advanceTomlLineState(line, state) {
+  let delim = state.delim;
+  let bracketDepth = state.bracketDepth;
   let i = 0;
   while (i < line.length) {
-    if (state) {
-      if (state === '"""' && line[i] === '\\') {
+    if (delim) {
+      if (delim === '"""' && line[i] === '\\') {
         i += 2;
         continue;
       }
-      if (line.startsWith(state, i)) {
+      if (line.startsWith(delim, i)) {
         i += 3;
-        while (line[i] === state[0]) i += 1;
-        state = null;
+        while (line[i] === delim[0]) i += 1;
+        delim = null;
         continue;
       }
       i += 1;
@@ -165,12 +166,12 @@ function advanceMultilineStringState(line, currentDelim) {
     const ch = line[i];
     if (ch === '#') break;
     if (line.startsWith('"""', i)) {
-      state = '"""';
+      delim = '"""';
       i += 3;
       continue;
     }
     if (line.startsWith("'''", i)) {
-      state = "'''";
+      delim = "'''";
       i += 3;
       continue;
     }
@@ -184,24 +185,27 @@ function advanceMultilineStringState(line, currentDelim) {
       i += 1;
       continue;
     }
+    if (ch === '[' || ch === '{') bracketDepth += 1;
+    else if (ch === ']' || ch === '}') bracketDepth = Math.max(0, bracketDepth - 1);
     i += 1;
   }
-  return state;
+  return { delim, bracketDepth };
 }
 
 function scanTomlTables(content) {
   const lines = content.split(/\r?\n/);
   const headers = [];
-  let multilineState = null;
+  let state = { delim: null, bracketDepth: 0 };
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
-    if (!multilineState) {
+    if (!state.delim && state.bracketDepth === 0) {
       const parsed = parseTomlTableHeader(line);
       if (parsed) {
         headers.push({ lineIndex: idx, ...parsed });
+        continue;
       }
     }
-    multilineState = advanceMultilineStringState(line, multilineState);
+    state = advanceTomlLineState(line, state);
   }
   return { lines, headers };
 }
@@ -331,7 +335,7 @@ export async function removeTomlServerConfig(configPath, options = {}) {
   if (!options.preview) {
     const eol = existing.includes('\r\n') ? '\r\n' : '\n';
     const updated = removeTomlServerBlocks(existing, names, eol);
-    await atomicWriteFile(configPath, updated ? `${updated.trimEnd()}${eol}` : '', { mode: 0o600 });
+    await atomicWriteFile(configPath, updated ? `${updated.trimEnd()}${eol}` : '', { mode: 0o600, followSymlink: true });
   }
   return { removed: true };
 }
@@ -377,7 +381,10 @@ function removeTomlServerBlocks(content, names, eol = '\n') {
 }
 
 function tomlStringValue(block, key) {
-  const pattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*"((?:\\\\.|[^"\\\\])*)"(?:\\s*#.*)?\\s*$`, 'm');
-  const match = block.match(pattern);
-  return match ? unescapeTomlString(match[1]) : null;
+  const doublePattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*"((?:\\\\.|[^"\\\\])*)"(?:\\s*#.*)?\\s*$`, 'm');
+  const doubleMatch = block.match(doublePattern);
+  if (doubleMatch) return unescapeTomlString(doubleMatch[1]);
+  const singlePattern = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*'([^']*)'(?:\\s*#.*)?\\s*$`, 'm');
+  const singleMatch = block.match(singlePattern);
+  return singleMatch ? singleMatch[1] : null;
 }

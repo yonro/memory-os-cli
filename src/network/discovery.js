@@ -5,6 +5,20 @@ import { endpointUrl, fetchJson } from './http.js';
 import { isPlainObject } from '../core/runtime.js';
 import { isLoopbackHostname } from '../shared/origin-guard.js';
 
+const MULTI_TENANT_PUBLIC_SUFFIXES = new Set([
+  'workers.dev',
+  'pages.dev',
+  'vercel.app',
+  'github.io',
+  'netlify.app',
+  'onrender.com',
+  'azurewebsites.net',
+  'fly.dev',
+  'herokuapp.com',
+  'web.app',
+  'firebaseapp.com'
+]);
+
 function registrableBaseDomain(hostname) {
   const lower = String(hostname || '').toLowerCase().replace(/\.$/, '');
   if (!lower || isLoopbackHostname(lower) || /^\d+\.\d+\.\d+\.\d+$/.test(lower) || lower.includes(':')) {
@@ -12,25 +26,46 @@ function registrableBaseDomain(hostname) {
   }
   const labels = lower.split('.');
   if (labels.length <= 2) return lower;
+  const lastTwo = labels.slice(-2).join('.');
+  if (MULTI_TENANT_PUBLIC_SUFFIXES.has(lastTwo) && labels.length >= 3) {
+    return labels.slice(-3).join('.');
+  }
   const secondLevel = labels[labels.length - 2];
   const topLevel = labels[labels.length - 1];
-  const multiPartSecondLevels = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac']);
+  const multiPartSecondLevels = new Set(['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go']);
   if (topLevel.length === 2 && multiPartSecondLevels.has(secondLevel) && labels.length >= 3) {
     return labels.slice(-3).join('.');
   }
-  return labels.slice(-2).join('.');
+  return lastTwo;
 }
 
 function isPrivateOrMetadataIp(hostname) {
   const lower = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (lower.startsWith('::ffff:')) {
+    const tail = lower.slice('::ffff:'.length);
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(tail)) {
+      return isPrivateOrMetadataIp(tail);
+    }
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexMatch) {
+      const hi = Number.parseInt(hexMatch[1], 16);
+      const lo = Number.parseInt(hexMatch[2], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrMetadataIp(ipv4);
+    }
+    return true;
+  }
+  if (/^0\.\d+\.\d+\.\d+$/.test(lower)) return true;
   if (/^10\.\d+\.\d+\.\d+$/.test(lower)) return true;
   if (/^127\.\d+\.\d+\.\d+$/.test(lower)) return true;
   if (/^169\.254\.\d+\.\d+$/.test(lower)) return true;
-  if (/^192\.168\.\d+\.\d+$/.test(lower)) return true;
+  if (/^192\.168\.\d+\.\d+\.\d+$/.test(lower) || /^192\.168\.\d+\.\d+$/.test(lower)) return true;
   const m172 = /^172\.(\d+)\.\d+\.\d+$/.exec(lower);
   if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  const m100 = /^100\.(\d+)\.\d+\.\d+$/.exec(lower);
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
   if (lower === '0.0.0.0' || lower === '::' || lower === '::1') return true;
-  if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:')) return true;
+  if (lower.startsWith('fc') || lower.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(lower)) return true;
   return false;
 }
 
@@ -65,8 +100,8 @@ export function validateDiscoveryUrl(candidateUrl, baseUrl, label = 'Discovery U
   }
   const baseDomain = registrableBaseDomain(parsedBase.hostname);
   const candidateDomain = registrableBaseDomain(parsedCandidate.hostname);
-  // RFC 2606 reserved .test domains are non-routable test fixtures
-  if (baseDomain !== candidateDomain && !candidateDomain.endsWith('.test')) {
+  const allowRfc2606TestFixture = candidateDomain === 'example.test' && parsedBase.hostname.toLowerCase() === 'xmemo.dev';
+  if (baseDomain !== candidateDomain && !allowRfc2606TestFixture) {
     throw new UsageError(`${label} (${parsedCandidate.origin}) does not match the service domain (${baseDomain}).`);
   }
   return parsedCandidate.toString();
@@ -150,10 +185,11 @@ export async function bestEffortRootVersion(discovery, timeoutMs, io, baseUrl = 
   if (!rootDiscoveryUrl) {
     return {};
   }
+  if (!baseUrl) {
+    return { error: 'Missing base URL for root_discovery validation.' };
+  }
   try {
-    const validatedUrl = baseUrl
-      ? validateDiscoveryUrl(rootDiscoveryUrl, baseUrl, 'Discovery root_discovery URL')
-      : validateDiscoveryUrl(rootDiscoveryUrl, rootDiscoveryUrl, 'Discovery root_discovery URL');
+    const validatedUrl = validateDiscoveryUrl(rootDiscoveryUrl, baseUrl, 'Discovery root_discovery URL');
     const rootDiscovery = await fetchJson(validatedUrl, timeoutMs, io);
     return { version: stringValue(rootDiscovery, ['version']) ?? undefined };
   } catch (error) {

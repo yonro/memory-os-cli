@@ -5,11 +5,12 @@ export const ALLOWED_EGRESS_ORIGIN = new URL(DEFAULT_BASE_URL).origin;
 export const OPENCLAW_SENTINEL_REGEX = /^oc-sent-v2\.[A-Za-z0-9_-]+\.end$/;
 
 export function isLoopbackHostname(hostname) {
-  const normalized = String(hostname || '').toLowerCase();
+  const normalized = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   return normalized === 'localhost'
     || normalized === '127.0.0.1'
     || normalized === '::1'
-    || normalized === '[::1]';
+    || normalized === '::ffff:127.0.0.1'
+    || normalized === '::ffff:7f00:1';
 }
 
 export function normalizeServiceBaseUrl(value, { ErrorCtor = Error, rejectQueryOrHash = false } = {}) {
@@ -34,7 +35,7 @@ export function normalizeServiceBaseUrl(value, { ErrorCtor = Error, rejectQueryO
 }
 
 export function isSurrogateToken(value) {
-  return typeof value === 'string' && value.startsWith('hsurr:');
+  return typeof value === 'string' && value.trim().toLowerCase().startsWith('hsurr:');
 }
 
 export function isOpenClawSentinel(value) {
@@ -45,15 +46,33 @@ export function looksLikeOpenClawSentinel(value) {
   return typeof value === 'string' && value.trim().toLowerCase().startsWith('oc-sent-');
 }
 
+function stripHostPortAndBrackets(rawEntry) {
+  const trimmed = rawEntry.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx !== -1) {
+      return trimmed.slice(1, closeIdx).replace(/\.$/, '');
+    }
+  }
+  const firstColon = trimmed.indexOf(':');
+  const lastColon = trimmed.lastIndexOf(':');
+  if (firstColon !== -1 && firstColon === lastColon) {
+    return trimmed.slice(0, firstColon).replace(/\.$/, '');
+  }
+  return trimmed.replace(/\.$/, '');
+}
+
 export function isNoProxyBypassingOrigin(noProxyValue, targetHostname = 'xmemo.dev') {
   if (!noProxyValue || typeof noProxyValue !== 'string') return false;
-  const host = String(targetHostname || '').toLowerCase();
-  const entries = noProxyValue.split(',').map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  const host = stripHostPortAndBrackets(String(targetHostname || ''));
+  if (!host) return false;
+  const entries = noProxyValue.split(/[,\s]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
   for (const entry of entries) {
-    if (entry === '*') return true;
-    const withoutPort = entry.replace(/:\d+$/, '');
-    const normalized = withoutPort.startsWith('.') ? withoutPort.slice(1) : withoutPort;
-    if (!normalized) continue;
+    if (entry === '*' || entry === '*.') return true;
+    const withoutPort = stripHostPortAndBrackets(entry);
+    const normalized = withoutPort.replace(/^\*?\./, '');
+    if (!normalized) return true;
     if (host === normalized || host.endsWith(`.${normalized}`)) {
       return true;
     }
@@ -61,23 +80,40 @@ export function isNoProxyBypassingOrigin(noProxyValue, targetHostname = 'xmemo.d
   return false;
 }
 
+export function supportsNodeEnvProxy(nodeVersion = process.versions.node) {
+  const [major, minor] = String(nodeVersion || '').split('.').map((n) => Number.parseInt(n, 10));
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  if (major === 22) return minor >= 21;
+  if (major === 23) return false;
+  return major >= 24;
+}
+
 export function isProxyEnvActive(env = {}, targetHostname = 'xmemo.dev') {
-  const proxy = env.HTTPS_PROXY || env.https_proxy;
-  if (!proxy || typeof proxy !== 'string' || !proxy.trim()) return false;
+  const lowerProxy = typeof env.https_proxy === 'string' ? env.https_proxy.trim() : '';
+  const upperProxy = typeof env.HTTPS_PROXY === 'string' ? env.HTTPS_PROXY.trim() : '';
+  const proxy = lowerProxy || upperProxy;
+  if (!proxy) return false;
+  try {
+    const parsedProxy = new URL(proxy);
+    if (parsedProxy.protocol !== 'http:' && parsedProxy.protocol !== 'https:') return false;
+  } catch {
+    return false;
+  }
   const nodeProxy = String(env.NODE_USE_ENV_PROXY ?? '').trim().toLowerCase();
   const isNodeProxyEnabled = nodeProxy === '1' || nodeProxy === 'true';
   if (!isNodeProxyEnabled) return false;
-  const noProxy = env.NO_PROXY || env.no_proxy;
-  if (isNoProxyBypassingOrigin(noProxy, targetHostname)) return false;
+  if (isNoProxyBypassingOrigin(env.no_proxy, targetHostname) || isNoProxyBypassingOrigin(env.NO_PROXY, targetHostname)) {
+    return false;
+  }
   return true;
 }
 
 export function sanitizeSensitiveValue(value) {
   if (typeof value !== 'string') return value;
-  if (value.startsWith('hsurr:') || looksLikeOpenClawSentinel(value)) return '[REDACTED]';
+  if (isSurrogateToken(value) || looksLikeOpenClawSentinel(value)) return '[REDACTED]';
   let sanitized = value;
-  if (sanitized.includes('hsurr:')) {
-    sanitized = sanitized.replace(/hsurr:[^\s"'>]+/g, '[REDACTED]');
+  if (/hsurr:/i.test(sanitized)) {
+    sanitized = sanitized.replace(/hsurr:[^\s"'>]+/gi, '[REDACTED]');
   }
   if (/oc-sent-[A-Za-z0-9._!-]+/i.test(sanitized)) {
     sanitized = sanitized.replace(/oc-sent-[A-Za-z0-9._!-]+/gi, '[REDACTED]');

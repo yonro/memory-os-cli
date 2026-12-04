@@ -130,11 +130,15 @@ export function createServiceClient({
   return Object.freeze({ baseUrl: serviceBaseUrl, request });
 }
 
+const MAX_RETRY_DELAY_MS = 30_000;
+
 function retryDelayMs(retryAfter, attempt) {
-  if (typeof retryAfter === 'string' && /^\d+(?:\.\d+)?$/u.test(retryAfter.trim())) return Math.ceil(Number(retryAfter) * 1000);
+  if (typeof retryAfter === 'string' && /^\d+(?:\.\d+)?$/u.test(retryAfter.trim())) {
+    return Math.min(MAX_RETRY_DELAY_MS, Math.ceil(Number(retryAfter) * 1000));
+  }
   if (typeof retryAfter === 'string') {
     const dateMs = Date.parse(retryAfter);
-    if (Number.isFinite(dateMs)) return Math.max(0, dateMs - Date.now());
+    if (Number.isFinite(dateMs)) return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, dateMs - Date.now()));
   }
   const baseMs = attempt === 0 ? 250 : 1000;
   return Math.round(baseMs * (0.8 + Math.random() * 0.4));

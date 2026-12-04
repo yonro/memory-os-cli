@@ -22,7 +22,7 @@ import { assertServiceOrigin } from '../api/client.js';
 import { UsageError } from '../core/errors.js';
 import { endpointUrl, fetchJson } from '../network/http.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
-import { isDeepEqual, readTextIfExists } from '../core/runtime.js';
+import { isDeepEqual, parseJsonConfig, readTextIfExists } from '../core/runtime.js';
 import {
   MCP_CLIENTS,
   supportedMcpClients
@@ -201,7 +201,7 @@ export async function setupCommand(args, io) {
         if (client.mcp?.configKind === 'local-proxy') {
           const expectedUrl = setupPlan.selectedClient.proxyUrl ?? setupPlan.selectedClient.mcpUrl;
           try {
-            const parsed = JSON.parse(existingConfig);
+            const parsed = parseJsonConfig(existingConfig, configPath, { allowJsonc: true });
             if (parsed.mcpServers?.[MCP_SERVER_NAME]?.type === 'http' && parsed.mcpServers?.[MCP_SERVER_NAME]?.url === expectedUrl) {
               mcpStatus = 'unchanged';
             } else {
@@ -221,7 +221,7 @@ export async function setupCommand(args, io) {
           }
         } else {
           try {
-            const parsed = JSON.parse(existingConfig);
+            const parsed = parseJsonConfig(existingConfig, configPath, { allowJsonc: true });
             const section = client.mcp?.section ?? 'mcpServers';
             const servers = parsed[section] || {};
             const targetSnippet = client.mcp?.buildSnippet ? client.mcp.buildSnippet(setupPlan.mcpUrl, identity, { auth }) : null;

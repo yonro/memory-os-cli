@@ -875,20 +875,7 @@ export const CLIENT_REGISTRY = [
     mcp: {
       configKind: 'local-proxy',
       defaultConfigPath: defaultCopilotConfigPath,
-      configPathCandidates: (env) => {
-        const candidates = [];
-        if (process.platform === 'win32' && env?.APPDATA) {
-          candidates.push(path.join(env.APPDATA, 'Code', 'User', 'mcp.json'));
-        } else {
-          const home = userHome(env);
-          if (process.platform === 'darwin') {
-            candidates.push(path.join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json'));
-          }
-          candidates.push(path.join(home, '.config', 'Code', 'User', 'mcp.json'));
-        }
-        candidates.push(defaultCopilotConfigPath(env));
-        return candidates;
-      },
+      configPathCandidates: (env) => [defaultCopilotConfigPath(env)],
       buildSnippet: null,
       writeConfig: async (configPath, proxyUrl, _identity, options = {}) => {
         await mergeCopilotMcpConfig(configPath, proxyUrl, options.force);

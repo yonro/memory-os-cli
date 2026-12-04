@@ -12,6 +12,7 @@ import {
   PACKAGE_NAME,
   TOKEN_ENV_VAR
 } from '../core/constants.js';
+import { validateDiscoveryUrl } from './discovery.js';
 import { endpointUrl, postJson } from './http.js';
 import { UsageError } from '../core/errors.js';
 import {
@@ -100,12 +101,16 @@ function validateVerificationUrl(candidate, baseUrl) {
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new UsageError(`Device login returned an invalid verification URL.`);
+    throw new UsageError('Device login returned an invalid verification URL.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new UsageError('Device login returned a verification URL containing embedded credentials.');
   }
   const baseParsed = new URL(baseUrl);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && parsed.hostname === baseParsed.hostname)) {
     throw new UsageError(`Device login returned an insecure verification URL (${parsed.protocol}).`);
   }
+  validateDiscoveryUrl(candidate, baseUrl, 'Device login verification URL');
 }
 
 export async function pollDeviceLogin(baseUrl, start, loginTimeoutMs, httpTimeoutMs, io, options = {}) {
