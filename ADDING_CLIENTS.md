@@ -1,298 +1,158 @@
 # Adding New AI Client Support
 
-This guide explains how to add support for a new AI client (IDE/editor) to XMemo CLI.
+This guide explains how to add support for a new AI client (IDE, editor, or CLI agent) to `@xmemo/client`.
 
 ## Architecture Overview
 
-The codebase supports three types of MCP configuration formats:
-- **JSON** - Most modern AI clients (20+ clients)
-- **TOML** - Codex
-- **YAML** - Hermes
+All client definitions live in **one declarative registry**: [`src/clients/registry.js`](src/clients/registry.js).
 
-Most new clients use JSON format, so this guide focuses on adding JSON-based clients.
+Every command (`setup`, `uninstall`, `status`, `mcp`, `profile`, `skill`, `plugin`, `doctor`, `init`) reads capabilities dynamically from `CLIENT_REGISTRY`—command handlers contain zero hardcoded client IDs.
+
+The codebase supports three MCP configuration formats:
+- **JSON / JSONC** (`src/mcp/formats/json.js`) — Most modern AI clients (supports `//` and `/* */` comments and trailing commas on read, plus atomic symlink-preserving writes)
+- **TOML** (`src/mcp/formats/toml.js`) — Codex, Grok
+- **YAML** (`src/mcp/formats/yaml.js`) — Hermes
+
+---
 
 ## Steps to Add a New JSON Client
 
-### 1. Add the Config Path Function
+### 1. Add the Config Path Helper
 
 **File:** `src/mcp/identity/paths.js`
 
-Add a function that returns the default config file path for the new client:
+Add and export a pure helper returning the client's default MCP configuration path:
 
 ```javascript
-export function defaultYourClientConfigPath(env) {
-  const home = env.USERPROFILE || env.HOME || os.homedir();
-  return path.join(home, '.your-client', 'mcp.json');
+export function defaultFoobarConfigPath(env = process.env) {
+  const home = userHome(env);
+  return path.join(home, '.foobar', 'mcp.json');
 }
 ```
 
-**Platform-specific example (Windows/macOS/Linux):**
+Platform-specific example (Windows / macOS / Linux):
+
 ```javascript
-export function defaultYourClientConfigPath(env) {
+export function defaultFoobarConfigPath(env = process.env) {
   if (process.platform === 'win32' && env.APPDATA) {
-    return path.join(env.APPDATA, 'YourClient', 'mcp.json');
+    return path.join(env.APPDATA, 'Foobar', 'mcp.json');
   }
-  const home = env.HOME || os.homedir();
+  const home = userHome(env);
   if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'YourClient', 'mcp.json');
+    return path.join(home, 'Library', 'Application Support', 'Foobar', 'mcp.json');
   }
-  return path.join(home, '.config', 'your-client', 'mcp.json');
+  return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'foobar', 'mcp.json');
 }
 ```
 
-### 2. Export the Path Function
+*(Optional)* Re-export the helper in `src/mcp/clients.js` if external callers or tests import path helpers from there.
 
-**File:** `src/mcp/clients.js`
+### 2. Add the Declarative Entry to `CLIENT_REGISTRY`
 
-Add the import and export:
+**File:** `src/clients/registry.js`
 
-```javascript
-import {
-  // ... existing imports ...
-  defaultYourClientConfigPath
-} from './identity/paths.js';
-
-// ... 
-
-export {
-  // ... existing exports ...
-  defaultYourClientConfigPath
-};
-```
-
-### 3. Add Client Definition
-
-**File:** `src/mcp/formats/json.js`
-
-Add a new client definition to the `JSON_MCP_CLIENT_DEFINITIONS` array:
+Import your path helper and add a declarative entry to `CLIENT_REGISTRY` using `jsonMcpSpec(...)` (or `commandMcpSpec(...)`, `remoteMcpSpec(...)`, `nestedTransportMcpSpec(...)`):
 
 ```javascript
-export const JSON_MCP_CLIENT_DEFINITIONS = Object.freeze([
-  // ... existing definitions ...
-  httpClientDefinition('your-client', 'Your Client', 'defaultYourClientConfigPath', { 
-    urlKey: 'url', 
-    authentication: 'env-bearer' 
+{
+  id: 'foobar',
+  label: 'FooBar IDE',
+  aliases: ['foobar-ide'],
+  detect: (env) => dirExists(path.dirname(defaultFoobarConfigPath(env))),
+  mcp: jsonMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath, {
+    urlKey: 'url',               // 'url' | 'httpUrl' | 'serverUrl'
+    authentication: 'env-bearer' // 'env-bearer' | 'oauth'
   }),
-]);
-```
-
-## Client Definition Types
-
-### HTTP Client (Most Common)
-
-For clients that use HTTP transport:
-
-```javascript
-httpClientDefinition('client-id', 'Client Label', 'defaultConfigPathFunction', {
-  urlKey: 'url',              // or 'httpUrl', 'serverUrl'
-  authentication: 'env-bearer' // or 'oauth'
-})
-```
-
-**Authentication Options:**
-- `'env-bearer'` - Uses environment variable for bearer token (most common)
-- `'oauth'` - Uses OAuth flow (no token in config)
-
-**URL Key Options:**
-- `'url'` - Standard URL field
-- `'httpUrl'` - Alternative URL field name
-- `'serverUrl'` - Another alternative
-
-### Command Client (MCP Remote Command)
-
-For clients that use `mcp-remote` command-based transport:
-
-```javascript
-commandClientDefinition('client-id', 'Client Label', 'defaultConfigPathFunction')
-```
-
-Examples: Claude Desktop, Zed, Trae
-
-### Nested Transport Client
-
-For clients with nested `experimentalModelContextProtocolServers` section:
-
-```javascript
-nestedTransportClientDefinition('client-id', 'Client Label', 'defaultConfigPathFunction')
-```
-
-Examples: Continue, JetBrains
-
-### Remote Client (OAuth Only)
-
-For clients that only support OAuth without bearer tokens:
-
-```javascript
-remoteClientDefinition('client-id', 'Client Label', 'defaultConfigPathFunction')
-```
-
-Example: OpenCode
-
-## Advanced Options
-
-### Custom Identity ID
-
-If multiple clients should share the same agent instance identity:
-
-```javascript
-httpClientDefinition('antigravity-ide', 'Antigravity IDE', 'defaultAntigravityIdeConfigPath', {
-  urlKey: 'url',
-  authentication: 'oauth',
-  defaultIdentityId: 'antigravity'  // Share identity with 'antigravity' client
-})
-```
-
-### Extra Config Fields
-
-Add additional fields to the server config:
-
-```javascript
-httpClientDefinition('client-id', 'Client Label', 'defaultConfigPath', {
-  urlKey: 'url',
-  authentication: 'oauth',
-  extra: { type: 'http' }  // Adds "type": "http" to server config
-})
-```
-
-### Required Top-Level Configuration Defaults
-
-For clients that require top-level configuration keys (such as Muse Code requiring `"schema_version": 1`):
-
-```javascript
-httpClientDefinition('muse-code', 'Muse Code', 'defaultMuseCodeConfigPath', {
-  urlKey: 'url',
-  authentication: 'oauth',
-  section: 'mcpServers',
-  requiredTopLevel: { schema_version: 1 },
-  extra: {
-    type: 'streamable-http',
-    mode: 'optional'
-  }
-})
-```
-
-`requiredTopLevel` properties are initialized only if absent from the configuration, preserving any existing settings and schema versions.
-
-### Custom JSON Section
-
-By default, server config is added to `mcpServers` section. To use a different section:
-
-```javascript
-commandClientDefinition('client-id', 'Client Label', 'defaultConfigPath', {
-  section: 'context_servers'  // Use 'context_servers' instead of 'mcpServers'
-})
-```
-
-## Complete Example: Adding "FooBar IDE"
-
-Let's say FooBar IDE stores its config in `~/.foobar/config.json` and uses standard HTTP transport.
-
-### Step 1: Add path function
-
-**File:** `src/mcp/identity/paths.js`
-
-```javascript
-export function defaultFoobarConfigPath(env) {
-  const home = env.USERPROFILE || env.HOME || os.homedir();
-  return path.join(home, '.foobar', 'config.json');
+  profile: null,
+  skill: null,
+  pluginId: null,
+  doctor: null,
+  setupRecipe: 'standard-mcp',
+  uninstallRecipe: 'standard'
 }
 ```
 
-### Step 2: Export from clients.js
+Because `src/mcp/formats/json.js` resolves JSON client specs dynamically from `CLIENT_REGISTRY`, **no duplicate array or per-client wrapper functions are needed**.
 
-**File:** `src/mcp/clients.js`
+---
 
-```javascript
-import {
-  // ... existing imports ...
-  defaultFoobarConfigPath
-} from './identity/paths.js';
+## Declarative MCP Spec Options
 
-// ...
-
-export {
-  // ... existing exports ...
-  defaultFoobarConfigPath
-};
-```
-
-### Step 3: Add definition
-
-**File:** `src/mcp/formats/json.js`
+### HTTP Streamable MCP (`jsonMcpSpec`)
 
 ```javascript
-export const JSON_MCP_CLIENT_DEFINITIONS = Object.freeze([
-  httpClientDefinition('cursor', 'Cursor', 'defaultCursorConfigPath', { urlKey: 'url', authentication: 'env-bearer' }),
-  // ... other clients ...
-  httpClientDefinition('foobar', 'FooBar IDE', 'defaultFoobarConfigPath', { urlKey: 'url', authentication: 'env-bearer' }),
-]);
+mcp: jsonMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath, {
+  urlKey: 'url',                 // 'url' | 'httpUrl' | 'serverUrl'
+  authentication: 'env-bearer',  // 'env-bearer' | 'oauth'
+  section: 'mcpServers',         // Custom top-level map key if not 'mcpServers'
+  defaultIdentityId: 'foobar',   // Override X-Memory-OS-Agent-ID if shared across variants
+  requiredTopLevel: { schema_version: 1 }, // Preserved if already set
+  extra: { type: 'streamable-http' }       // Additional fields merged into server object
+})
 ```
 
-### Step 4: Test
+### Command-Based `mcp-remote` (`commandMcpSpec`)
 
-```bash
-# Test config generation
-xmemo mcp add foobar --dry-run
-
-# Test setup wizard
-xmemo setup foobar --dry-run
-
-# Actually configure
-xmemo setup foobar
-```
-
-## TOML Client (Like Codex)
-
-If you need to add a TOML-based client:
-
-1. Add config path in `src/mcp/identity/paths.js`
-2. Add client definition in `src/mcp/clients.js`:
+For hosts that launch `npx -y mcp-remote`:
 
 ```javascript
-clients.set('your-client', {
-  label: 'Your Client',
-  defaultConfigPath: deps.defaultYourClientConfigPath,
-  buildSnippet: deps.yourClientTomlSnippet,  // Create this function
-  writeConfig: deps.appendTomlServerConfig,
-  configKind: 'toml'
+mcp: commandMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath, {
+  section: 'mcpServers' // or 'context_servers' (e.g. Zed)
+})
+```
+
+### Nested Transport (`nestedTransportMcpSpec`)
+
+For hosts using `experimentalModelContextProtocolServers` with nested `transport`:
+
+```javascript
+mcp: nestedTransportMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath)
+```
+
+### Runtime Registration (`registerClient`)
+
+Tests and embedders can also register or remove clients dynamically at runtime without modifying static files:
+
+```javascript
+import { registerClient, unregisterClient } from './src/clients/registry.js';
+
+registerClient({
+  id: 'custom-agent',
+  label: 'Custom Agent',
+  aliases: [],
+  mcp: {
+    configKind: 'json',
+    transport: 'http',
+    urlKey: 'url',
+    authentication: 'oauth',
+    section: 'mcpServers',
+    defaultConfigPath: (env) => '/path/to/custom-mcp.json'
+  }
 });
 ```
 
-3. Create TOML generation functions in `src/mcp/formats/toml.js`
+---
 
-## YAML Client (Like Hermes)
+## Detection Safety Rules
 
-If you need to add a YAML-based client, follow similar pattern to TOML but in `src/mcp/formats/yaml.js`.
+When implementing `detect(env)` or adding paths scanned by `detectedSetupTargets`:
+- Never use shared parent directories (such as `$HOME`, `~/.config`, `%APPDATA%`, or VS Code's `Code/User`) as sole installation proof for a distinct client—check a client-specific file or subdirectory instead.
+- Respect environment overrides (`HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`, `CODEX_HOME`).
 
-## Testing
+---
 
-After adding a new client:
+## Verification Checklist
 
-1. Run the test suite: `npm test`
-2. Test config generation: `xmemo mcp add <client-id> --dry-run`
-3. Test setup wizard: `xmemo setup <client-id> --dry-run`
-4. Test auto-detection: `xmemo setup --all --dry-run`
+After adding a client:
 
-## Client ID Naming Convention
+```bash
+# 1. Static syntax, import graph, and shared-module sync gate
+npm run lint
 
-- Use lowercase with hyphens: `your-client`, `foo-bar-ide`
-- Use descriptive names: `claude-desktop`, `cursor`, `antigravity-cli`
-- Avoid version numbers unless needed: `antigravity2` is OK for a major version
+# 2. Preview generated MCP config and setup plan without touching disk
+node bin/xmemo.js mcp config --client foobar
+node bin/xmemo.js setup foobar --dry-run
 
-## Config File Locations Reference
-
-Common patterns for config file locations:
-
-**Windows:**
-- `%APPDATA%\ClientName\config.json`
-- `%LOCALAPPDATA%\ClientName\config.json`
-- `%USERPROFILE%\.clientname\config.json`
-
-**macOS:**
-- `~/Library/Application Support/ClientName/config.json`
-- `~/.clientname/config.json`
-
-**Linux:**
-- `~/.config/clientname/config.json`
-- `~/.clientname/config.json`
-- `$XDG_CONFIG_HOME/clientname/config.json`
+# 3. Run the command-model & full test suite
+npm test
+```

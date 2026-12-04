@@ -31,13 +31,13 @@ import { contextCommand, memoryCommand, restartCommand, stateCommand } from './c
 import { knowledgeCommand } from './commands/knowledge.js';
 import { dreamCommand } from './commands/dream.js';
 import { cloudSkillCommand } from './commands/cloud-skill.js';
-import { hasFlag, parseDurationMs } from './core/args.js';
+import { hasFlag, optionsBeforeTerminator, parseDurationMs } from './core/args.js';
 import { errorToExitCode } from './api/errors.js';
 import { writeFailure } from './api/envelope.js';
 
 function emitDeprecationHint(io, message, args) {
   const isJson = hasFlag(args, '--json');
-  const isHelp = hasFlag(args, '--help') || hasFlag(args, '-h') || args.includes('help');
+  const isHelp = hasFlag(args, '--help') || hasFlag(args, '-h') || optionsBeforeTerminator(args).includes('help');
   if (!isJson && !isHelp) {
     writeLine(io.stderr, message);
   }
@@ -200,7 +200,7 @@ export async function run(args, io = defaultIo()) {
     throw new UsageError(`Unknown command: ${command}`);
   } catch (error) {
     if (hasFlag(args, '--json')) {
-      const commandParts = args.filter((a) => a && !a.startsWith('-')).slice(0, 2);
+      const commandParts = optionsBeforeTerminator(args).filter((a) => a && !a.startsWith('-')).slice(0, 2);
       const commandName = commandParts.join('.') || 'command';
       writeFailure(io, commandName, error);
       if (error instanceof UsageError) {
@@ -236,8 +236,22 @@ function normalizeCliArgs(args) {
       continue;
     }
     const equalOption = /^--([^=]+)=(.*)$/u.exec(argument);
-    if (equalOption) expanded.push(`--${equalOption[1]}`, equalOption[2]);
-    else expanded.push(argument);
+    if (equalOption) {
+      const [, optName, optVal] = equalOption;
+      if (
+        optVal.startsWith('-')
+        && optVal !== '-'
+        && optName !== 'timeout'
+        && optName !== 'wait-timeout'
+        && optName !== 'execution-timeout'
+      ) {
+        expanded.push(argument);
+      } else {
+        expanded.push(`--${optName}`, optVal);
+      }
+    } else {
+      expanded.push(argument);
+    }
   }
   for (let index = 0; index < expanded.length; index += 1) {
     if (expanded[index] === '--') break;

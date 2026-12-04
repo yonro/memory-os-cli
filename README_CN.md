@@ -60,7 +60,7 @@ MCP 是 XMemo 的一种接入界面，而非产品的边界。XMemo 在多种工
 | **主命令** | `xmemo`（别名：`client`） |
 | **本地 MCP 命令** | `xmemo-mcp` |
 | **托管版 MCP** | `https://xmemo.dev/mcp` |
-| **运行环境** | Node.js 20 或更高版本 |
+| **运行环境** | Node.js 22.22.0 或更高版本 |
 | **开源协议** | MIT |
 
 ## 为什么选择 XMemo CLI
@@ -380,7 +380,7 @@ CLI 随 `@xmemo/client` 内置了经过官方验证的静态插件索引，每�
 | --- | --- | --- | --- | --- |
 | `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.0.18` (已安装时自动引导 update 更新) |
 | `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (兜底: `python -m pip install hermes-xmemo==1.1.3`) |
-| `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone 校验 commit `5d0d280` (默认安装至 `~/.xmemo/plugins/claude-code`) |
+| `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone 校验 commit `9f87488` (默认安装至 `~/.xmemo/plugins/claude-code`) |
 | `cursor` | Cursor | `marketplace` | Preview | Cursor 插件市场安装 |
 | `gemini-cli` | Gemini CLI | `native-cli` | Preview | `gemini extensions install https://github.com/yonro/xmemo-gemini-cli --ref 39e25b185b5157490d1683e4ca8c5c5fb1312a88` |
 | `kiro` | Kiro | `manual` | Preview | Steering 规则与 Power 配置 |
@@ -551,7 +551,7 @@ xmemo skill install [--client <id>|--all] [--project] [--dir <path>] [--dry-run]
 xmemo skill status [--client <id>|--all] [--json]
 
 # 安全移除已安装的 Skill 目录（拒绝移除无关外部目录）
-xmemo skill remove --client <id> [--project] [--yes] [--json]
+xmemo skill remove --client <id> [--project] [--dry-run] [--yes] [--json]
 
 # 覆盖更新 Skill（自动在 ~/.xmemo/backups/skills/<client>/ 创建备份）
 xmemo skill update [--client <id>|--all] [--yes] [--json]
@@ -566,6 +566,7 @@ xmemo skill update [--client <id>|--all] [--yes] [--json]
 xmemo plugin list [--all] [--json]
 xmemo plugin info <id> [--json]
 xmemo plugin install <id> [--dry-run] [--yes] [--open] [--dir <path>] [--json]
+xmemo plugin remove <id> [--dry-run] [--yes] [--dir <path>] [--json]
 xmemo plugin status [<id>] [--all] [--json]
 ```
 
@@ -625,7 +626,7 @@ xmemo login --scopes memory:read,memory:write,memory:restore,knowledge:read,know
 
 ```bash
 xmemo account login [--base-url <url>] [--allow-plaintext] [--json]
-xmemo account logout [--yes] [--json]
+xmemo account logout [--dry-run] [--yes] [--json]
 xmemo account status [--verify] [--base-url <url>] [--json]
 xmemo account token status [--verify] [--json]
 xmemo account token add --from-stdin --allow-plaintext [--json]
@@ -781,6 +782,9 @@ LICENSE
 
 ```text
 .github/
+scripts/
+skills/
+packages/
 docs/analysis/
 docs/architecture/
 docs/design/

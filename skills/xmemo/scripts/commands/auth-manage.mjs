@@ -20,8 +20,8 @@ import {
   requirePlaintextStorageConsent,
   plaintextStorageAllowed,
   saveToken,
-  claimStatus,
 } from '../lib/auth-state.mjs';
+import { claimStatus } from '../lib/temporary-memory.mjs';
 
 import {
   isOpenClawSentinel,

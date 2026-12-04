@@ -753,10 +753,41 @@ export async function runSyntaxChecks(files, concurrency = SYNTAX_CONCURRENCY) {
   return failedCode;
 }
 
+async function checkSkillSizeCaps(rootDir) {
+  const MAX_SKILL_BYTES = 12 * 1024;
+  const violations = [];
+  for (const sub of ['scripts', 'references']) {
+    const baseDir = path.join(rootDir, 'skills', 'xmemo', sub);
+    const stack = [baseDir];
+    while (stack.length > 0) {
+      const dir = stack.pop();
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) stack.push(fullPath);
+        else if (entry.isFile() && (entry.name.endsWith('.mjs') || entry.name.endsWith('.md'))) {
+          const raw = await fs.readFile(fullPath, 'utf8');
+          const lfBytes = Buffer.byteLength(raw.replace(/\r\n/g, '\n'), 'utf8');
+          if (lfBytes > MAX_SKILL_BYTES) {
+            violations.push(`${path.relative(rootDir, fullPath).replace(/\\/g, '/')} (${lfBytes} > ${MAX_SKILL_BYTES} bytes)`);
+          }
+        }
+      }
+    }
+  }
+  return violations;
+}
+
 async function main() {
   const sharedSync = await syncSkillSharedModules({ check: true, rootDir: REPO_ROOT });
   if (!sharedSync.ok) {
     console.error(`Shared skill modules are out of sync with src/shared/: ${sharedSync.drifted.join(', ')}. Run \`node scripts/sync-skill-shared.mjs\`.`);
+    process.exit(1);
+  }
+
+  const sizeViolations = await checkSkillSizeCaps(REPO_ROOT);
+  if (sizeViolations.length > 0) {
+    console.error(`Skill module/reference 12 KiB size-cap exceeded:\n  - ${sizeViolations.join('\n  - ')}`);
     process.exit(1);
   }
 

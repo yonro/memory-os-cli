@@ -1,4 +1,4 @@
-import { optionValue } from '../core/args.js';
+import { hasOption, optionValue } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
 import { readTextFileBounded, readTextStreamBounded } from './text-input.js';
 
@@ -29,7 +29,7 @@ export async function readJsonInput(args, io) {
 export function rejectInputFlagConflicts(input, flagEntries, args = null) {
   if (!input) return;
   for (const [flag, key] of flagEntries) {
-    if (args && !args.includes(flag)) continue;
+    if (args && !hasOption(args, flag)) continue;
     if (input[key] !== undefined) {
       throw new UsageError(`Input field '${key}' conflicts with command option ${flag}; provide it in one place only.`);
     }
@@ -71,6 +71,16 @@ export function assertKnownOptions(args, allowed) {
     if (endOfOptions) continue;
     if (token.startsWith('-') && !token.startsWith('--') && token !== '-') throw new UsageError(`Unsupported short option: ${token}.`);
     if (!token.startsWith('--')) continue;
+    const eqIdx = token.indexOf('=');
+    if (eqIdx !== -1) {
+      const flagName = token.slice(0, eqIdx);
+      if (!allowedSet.has(flagName)) throw new UsageError(`Unsupported option: ${flagName}.`);
+      if (!optionsWithValue.has(flagName)) throw new UsageError(`Option ${flagName} does not take a value.`);
+      if (seen.has(flagName)) throw new UsageError(`Duplicate option: ${flagName}.`);
+      seen.add(flagName);
+      optionValue(args, flagName);
+      continue;
+    }
     if (!allowedSet.has(token)) throw new UsageError(`Unsupported option: ${token}.`);
     if (seen.has(token)) throw new UsageError(`Duplicate option: ${token}.`);
     seen.add(token);

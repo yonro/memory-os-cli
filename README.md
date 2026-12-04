@@ -60,7 +60,7 @@ The package is deliberately small: the CLI runtime, safe client configuration, b
 | **Primary command** | `xmemo` (alias: `client`) |
 | **Local MCP command** | `xmemo-mcp` |
 | **Hosted MCP** | `https://xmemo.dev/mcp` |
-| **Runtime** | Node.js 20 or later |
+| **Runtime** | Node.js 22.22.0 or later |
 | **License** | MIT |
 
 ## Why XMemo CLI
@@ -403,7 +403,7 @@ The CLI provides a curated, static index of verified agent plugins shipped direc
 | --- | --- | --- | --- | --- |
 | `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.0.18` (auto-prompts `update` if already installed) |
 | `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (fallback: `python -m pip install hermes-xmemo==1.1.3`) |
-| `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone verified against commit `5d0d280` (defaults to `~/.xmemo/plugins/claude-code`) |
+| `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone verified against commit `9f87488` (defaults to `~/.xmemo/plugins/claude-code`) |
 | `cursor` | Cursor | `marketplace` | Preview | Cursor Marketplace plugin |
 | `gemini-cli` | Gemini CLI | `native-cli` | Preview | `gemini extensions install https://github.com/yonro/xmemo-gemini-cli --ref 39e25b185b5157490d1683e4ca8c5c5fb1312a88` |
 | `kiro` | Kiro | `manual` | Preview | Steering rules & Power integration |
@@ -576,7 +576,7 @@ xmemo skill install [--client <id>|--all] [--project] [--dir <path>] [--dry-run]
 xmemo skill status [--client <id>|--all] [--json]
 
 # Remove installed skill from an agent folder (refuses non-XMemo folders)
-xmemo skill remove --client <id> [--project] [--yes] [--json]
+xmemo skill remove --client <id> [--project] [--dry-run] [--yes] [--json]
 
 # Update skill installation (creates backup in ~/.xmemo/backups/skills/<client>/)
 xmemo skill update [--client <id>|--all] [--yes] [--json]
@@ -591,6 +591,7 @@ xmemo skill update [--client <id>|--all] [--yes] [--json]
 xmemo plugin list [--all] [--json]
 xmemo plugin info <id> [--json]
 xmemo plugin install <id> [--dry-run] [--yes] [--open] [--dir <path>] [--json]
+xmemo plugin remove <id> [--dry-run] [--yes] [--dir <path>] [--json]
 xmemo plugin status [<id>] [--all] [--json]
 ```
 
@@ -665,7 +666,7 @@ xmemo login --scopes memory:read,memory:write,memory:restore,knowledge:read,know
 
 ```bash
 xmemo account login [--base-url <url>] [--allow-plaintext] [--json]
-xmemo account logout [--yes] [--json]
+xmemo account logout [--dry-run] [--yes] [--json]
 xmemo account status [--verify] [--base-url <url>] [--json]
 xmemo account token status [--verify] [--json]
 xmemo account token add --from-stdin --allow-plaintext [--json]
@@ -823,6 +824,7 @@ bin/
 docs/assets/
 src/
 README.md
+README_CN.md
 LICENSE
 ```
 
@@ -830,6 +832,9 @@ Not published:
 
 ```text
 .github/
+scripts/
+skills/
+packages/
 docs/analysis/
 docs/architecture/
 docs/design/

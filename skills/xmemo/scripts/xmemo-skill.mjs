@@ -48,10 +48,8 @@ import {
 } from './lib/api.mjs';
 import { flushJsonAndExit } from './lib/document-stub.mjs';
 
-import {
-  getStoredCredential,
-  requestTemporaryMemoryOperation,
-} from './lib/auth-state.mjs';
+import { getStoredCredential } from './lib/auth-state.mjs';
+import { requestTemporaryMemoryOperation } from './lib/temporary-memory.mjs';
 
 import { handleAuthLogin } from './commands/auth-login.mjs';
 import { handleAuthManage } from './commands/auth-manage.mjs';
