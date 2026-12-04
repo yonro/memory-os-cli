@@ -364,6 +364,16 @@ export function parseArgs(rawArgs) {
     help: false,
   };
 
+  const takeVal = (rawArgsArr, idx, optName, inlineVal) => {
+    if (inlineVal !== undefined) {
+      if (!inlineVal) throw new Error(`Option ${optName} requires a value.`);
+      return { value: inlineVal, nextIdx: idx };
+    }
+    const val = rawArgsArr[idx + 1];
+    if (!val || val.startsWith('-')) throw new Error(`Option ${optName} requires a value.`);
+    return { value: val, nextIdx: idx + 1 };
+  };
+
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i];
     if (arg === '--help' || arg === '-h') {
@@ -374,22 +384,30 @@ export function parseArgs(rawArgs) {
       options.verbose = true;
     } else if (arg === '--execute-writes') {
       options.executeWrites = true;
-    } else if (arg === '--base-url') {
-      options.baseUrl = rawArgs[++i];
-    } else if (arg.startsWith('--base-url=')) {
-      options.baseUrl = arg.slice('--base-url='.length);
-    } else if (arg === '--timeout-ms') {
-      options.timeoutMs = Number(rawArgs[++i]);
-    } else if (arg.startsWith('--timeout-ms=')) {
-      options.timeoutMs = Number(arg.slice('--timeout-ms='.length));
-    } else if (arg === '--script-path') {
-      options.scriptPath = path.resolve(rawArgs[++i]);
-    } else if (arg.startsWith('--script-path=')) {
-      options.scriptPath = path.resolve(arg.slice('--script-path='.length));
-    } else if (arg === '--token') {
-      options.token = rawArgs[++i];
-    } else if (arg.startsWith('--token=')) {
-      options.token = arg.slice('--token='.length);
+    } else if (arg === '--base-url' || arg === '--url' || arg.startsWith('--base-url=') || arg.startsWith('--url=')) {
+      const inline = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : undefined;
+      const p = takeVal(rawArgs, i, '--base-url', inline);
+      options.baseUrl = p.value;
+      i = p.nextIdx;
+    } else if (arg === '--timeout-ms' || arg.startsWith('--timeout-ms=')) {
+      const inline = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : undefined;
+      const p = takeVal(rawArgs, i, '--timeout-ms', inline);
+      const num = Number(p.value);
+      if (!Number.isFinite(num) || num <= 0) throw new Error('Option --timeout-ms must be a positive number.');
+      options.timeoutMs = num;
+      i = p.nextIdx;
+    } else if (arg === '--script-path' || arg.startsWith('--script-path=')) {
+      const inline = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : undefined;
+      const p = takeVal(rawArgs, i, '--script-path', inline);
+      options.scriptPath = path.resolve(p.value);
+      i = p.nextIdx;
+    } else if (arg === '--token' || arg.startsWith('--token=')) {
+      const inline = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : undefined;
+      const p = takeVal(rawArgs, i, '--token', inline);
+      options.token = p.value;
+      i = p.nextIdx;
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
     }
   }
 
@@ -593,7 +611,8 @@ export async function main(cliArgs = process.argv.slice(2)) {
   return 0;
 }
 
-const isDirectExecution = process.argv[1] && import.meta.url.endsWith(path.basename(process.argv[1]));
+const isDirectExecution = process.argv[1]
+  && path.resolve(process.argv[1]).toLowerCase() === path.resolve(__filename).toLowerCase();
 if (isDirectExecution) {
   main().then((code) => {
     process.exit(code);

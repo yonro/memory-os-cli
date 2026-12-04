@@ -49,7 +49,7 @@ The MCP interface provides standard Model Context Protocol access for compatible
 For complete connection guides and configuration recipes, see the [MCP Overview](https://docs.xmemo.dev/docs/mcp/overview).
 
 ### 2. XMemo CLI (`@xmemo/client`)
-The official command-line interface provides setup recipes, configuration management, connectivity diagnostics (`doctor`, `status`), and direct memory commands (such as `remember`, `recall`, `context recall`, and `state`).
+The official command-line interface provides setup recipes, configuration management, connectivity diagnostics (`doctor`, `status`), and direct memory commands (such as `memory add`, `memory search`, `context recall`, and `state`).
 
 ### 3. Public REST API Surface
 A public REST API surface (`/v1`) allows programmatic access for custom applications, background orchestrators, and automated pipelines. Details on authentication and endpoints are documented at [REST API Authentication](https://docs.xmemo.dev/docs/api/authentication).

@@ -2,15 +2,46 @@
 
 import fs from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+function resolveRealAncestorPath(targetPath) {
+  let current = path.resolve(targetPath);
+  const tail = [];
+  while (true) {
+    try {
+      return path.join(realpathSync(current), ...tail.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(targetPath);
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function normPath(p) {
+  const resolved = resolveRealAncestorPath(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrParentDir(candidateParent, child) {
+  const p = normPath(candidateParent);
+  const c = normPath(child);
+  const rel = path.relative(p, c);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 export function isSensitiveName(name) {
   const lower = name.toLowerCase();
   if (lower === '.env' || lower.startsWith('.env.')) return true;
+  if (lower === '.npmrc' || lower === '.netrc' || lower === '.pypirc') return true;
+  if (lower.startsWith('id_rsa') || lower.startsWith('id_ed25519')) return true;
+  if (/\.(?:pem|p12|pfx|tgz|zip)$/i.test(lower) || lower.endsWith('.xmemo.bak')) return true;
   return /(secret|token|key|credential)/i.test(lower);
 }
 
@@ -91,24 +122,27 @@ export async function buildSkillNpmPackage({
   const resolvedSourceDir = path.resolve(sourceDir);
 
   // 1. Handle clean rebuild or refuse non-empty destination directory
-  const outStat = await fs.stat(resolvedOutDir).catch(() => null);
+  const outLstat = await fs.lstat(resolvedOutDir).catch(() => null);
+  if (outLstat?.isSymbolicLink()) {
+    throw new Error(`Refusing symbolic link output path: ${resolvedOutDir}`);
+  }
+  const outStat = outLstat;
   if (clean) {
     const parsedRoot = path.parse(resolvedOutDir).root;
-    if (resolvedOutDir === parsedRoot) {
+    if (normPath(resolvedOutDir) === normPath(parsedRoot)) {
       throw new Error(`Refusing to clean filesystem root: ${resolvedOutDir}`);
     }
-    if (
-      resolvedOutDir === resolvedRepoRoot ||
-      resolvedRepoRoot.startsWith(resolvedOutDir + path.sep)
-    ) {
+    if (isSameOrParentDir(resolvedOutDir, resolvedRepoRoot)) {
       throw new Error(`Refusing to clean repository root or ancestor directory: ${resolvedOutDir}`);
     }
-    if (
-      resolvedOutDir === resolvedSourceDir ||
-      resolvedSourceDir.startsWith(resolvedOutDir + path.sep) ||
-      resolvedOutDir.startsWith(resolvedSourceDir + path.sep)
-    ) {
+    if (isSameOrParentDir(resolvedOutDir, resolvedSourceDir) || isSameOrParentDir(resolvedSourceDir, resolvedOutDir)) {
       throw new Error(`Refusing to clean skill source directory: ${resolvedOutDir}`);
+    }
+    if (isSameOrParentDir(resolvedOutDir, process.cwd())) {
+      throw new Error(`Refusing to clean current working directory or ancestor: ${resolvedOutDir}`);
+    }
+    if (normPath(resolvedOutDir) === normPath(os.homedir())) {
+      throw new Error(`Refusing to clean user home directory: ${resolvedOutDir}`);
     }
     if (outStat) {
       if (!outStat.isDirectory()) {
@@ -130,6 +164,10 @@ export async function buildSkillNpmPackage({
   }
 
   // 2. Validate skill source and verify version synchronization
+  const sourceDirLstat = await fs.lstat(sourceDir).catch(() => null);
+  if (!sourceDirLstat?.isDirectory() || sourceDirLstat.isSymbolicLink()) {
+    throw new Error(`Invalid or symbolic-link skill source directory: ${sourceDir}`);
+  }
   const skillScriptPath = path.join(sourceDir, 'scripts', 'xmemo-skill.mjs');
   const skillMdPath = path.join(sourceDir, 'SKILL.md');
   const [skillScriptStat, skillMdStat] = await Promise.all([
@@ -170,14 +208,14 @@ export async function buildSkillNpmPackage({
   }
 
   // 5. Stage installer into <out>/bin/install.mjs
-  const installerStat = await fs.stat(installerSource).catch(() => null);
-  if (!installerStat?.isFile()) {
-    throw new Error(`Missing installer source file: ${installerSource}`);
+  const installerStat = await fs.lstat(installerSource).catch(() => null);
+  if (!installerStat?.isFile() || installerStat.isSymbolicLink()) {
+    throw new Error(`Missing or symbolic-link installer source file: ${installerSource}`);
   }
   const targetBinDir = path.join(resolvedOutDir, 'bin');
   await fs.mkdir(targetBinDir, { recursive: true });
 
-  const installerContent = await fs.readFile(installerSource, 'utf8');
+  const installerContent = (await fs.readFile(installerSource, 'utf8')).replace(/\r\n/g, '\n');
   const targetInstallerPath = path.join(targetBinDir, 'install.mjs');
   const finalInstallerContent = installerContent.startsWith('#!')
     ? installerContent
@@ -186,9 +224,9 @@ export async function buildSkillNpmPackage({
   await fs.chmod(targetInstallerPath, 0o755).catch(() => {});
 
   // 6. Copy LICENSE
-  const licenseStat = await fs.stat(licenseSource).catch(() => null);
-  if (!licenseStat?.isFile()) {
-    throw new Error(`Missing LICENSE file: ${licenseSource}`);
+  const licenseStat = await fs.lstat(licenseSource).catch(() => null);
+  if (!licenseStat?.isFile() || licenseStat.isSymbolicLink()) {
+    throw new Error(`Missing or symbolic-link LICENSE file: ${licenseSource}`);
   }
   await fs.copyFile(licenseSource, path.join(resolvedOutDir, 'LICENSE'));
 
@@ -289,12 +327,20 @@ export function parseCliArgs(argv) {
       continue;
     }
     if (arg === '--out') {
-      outDir = argv[i + 1];
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Option --out requires a directory value.');
+      }
+      outDir = next;
       i += 1;
       continue;
     }
     if (arg.startsWith('--out=')) {
-      outDir = arg.slice('--out='.length);
+      const val = arg.slice('--out='.length);
+      if (!val) {
+        throw new Error('Option --out requires a directory value.');
+      }
+      outDir = val;
       continue;
     }
     throw new Error(`Unknown option: ${arg}`);

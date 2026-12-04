@@ -52,9 +52,9 @@ This command matrix summarizes every command provided by the bundled Skill entry
 | `profile` | Print recommended agent instructions for project configuration |
 | `version` | Check for Skill runtime updates (`--check`) |
 | `upgrade` | Print commands to update the XMemo Skill |
-| `cloud-skill-list` | List accessible user Cloud Skills (read-only) |
-| `cloud-skill-show` | Show Cloud Skill details (read-only) |
-| `cloud-skill-render` / `cloud-skill` | Render Cloud Skill prompt into untrusted context (read-only) |
+| `cloud-skill-list` (or `cloud-skill list`) | List accessible user Cloud Skills (read-only) |
+| `cloud-skill-show` (or `cloud-skill show`) | Show Cloud Skill details (read-only) |
+| `cloud-skill-render` (or `cloud-skill render`) | Render Cloud Skill prompt into untrusted context (read-only) |
 
 ## Session & Authentication Management
 

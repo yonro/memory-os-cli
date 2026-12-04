@@ -17,6 +17,7 @@ const SCRUBBED_ENV_VARS = [
   'MEMORY_OS_API_KEY',
   'MEMORY_OS_MCP_TOKEN',
   'XMEMO_TOKEN',
+  'XMEMO_PROXY_TOKEN',
   'XMEMO_BASE_URL',
   'XMEMO_URL',
   'MEMORY_OS_BASE_URL',
@@ -30,6 +31,11 @@ const SCRUBBED_ENV_VARS = [
   'XMEMO_KNOWLEDGE_BASE_ID',
   'XMEMO_OUTPUT_MODE',
   'XMEMO_TIMEOUT_MS',
+  'XMEMO_NO_UPDATE_CHECK',
+  'XMEMO_OVERRIDE_SKILL_TAGS',
+  'XMEMO_ALLOW_LEGACY_CREDENTIAL',
+  'UPDATE_SNAPSHOTS',
+  'ONLINE_SMOKE',
   'MEMORY_OS_CONFIG_HOME',
   'CLAUDECODE',
   'CLAUDE_CODE_ENTRYPOINT',
@@ -59,6 +65,9 @@ const OVERRIDDEN_SANDBOX_VARS = [
   'XDG_CONFIG_HOME',
   'XDG_DATA_HOME',
   'XMEMO_CONFIG_HOME',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
   'NPM_CONFIG_CACHE',
   'npm_config_cache',
   'XMEMO_TEST_SANDBOXED',
@@ -105,13 +114,27 @@ async function isExistingFile(filePath) {
   }
 }
 
+const VALUED_NODE_TEST_FLAGS = new Set([
+  '--test-name-pattern',
+  '--test-skip-pattern',
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-concurrency',
+  '--test-timeout',
+  '--test-shard'
+]);
+
 async function resolveSelectedTests(allTests, cliArgs) {
   const nodeFlags = [];
   const filters = [];
 
-  for (const arg of cliArgs) {
+  for (let i = 0; i < cliArgs.length; i += 1) {
+    const arg = cliArgs[i];
     if (arg.startsWith('-')) {
       nodeFlags.push(arg);
+      if (VALUED_NODE_TEST_FLAGS.has(arg) && i + 1 < cliArgs.length) {
+        nodeFlags.push(cliArgs[++i]);
+      }
     } else {
       filters.push(arg);
     }
@@ -173,6 +196,8 @@ function buildIsolatedChildEnv(baseEnv, sandboxRoot) {
   }
 
   const homeDir = path.join(sandboxRoot, 'home');
+  const tmpDir = path.join(sandboxRoot, 'tmp');
+  const npmCacheDir = path.join(sandboxRoot, 'npm-cache');
   env.HOME = homeDir;
   env.USERPROFILE = homeDir;
   env.APPDATA = path.join(sandboxRoot, 'appdata');
@@ -180,7 +205,11 @@ function buildIsolatedChildEnv(baseEnv, sandboxRoot) {
   env.XDG_CONFIG_HOME = path.join(sandboxRoot, 'xdg-config');
   env.XDG_DATA_HOME = path.join(sandboxRoot, 'xdg-data');
   env.XMEMO_CONFIG_HOME = path.join(sandboxRoot, 'xmemo-config');
-  env.npm_config_cache = path.join(sandboxRoot, 'npm-cache');
+  env.TMPDIR = tmpDir;
+  env.TMP = tmpDir;
+  env.TEMP = tmpDir;
+  env.npm_config_cache = npmCacheDir;
+  env.NPM_CONFIG_CACHE = npmCacheDir;
   env.XMEMO_TEST_SANDBOXED = '1';
   env.XMEMO_TEST_SANDBOX_ROOT = sandboxRoot;
 

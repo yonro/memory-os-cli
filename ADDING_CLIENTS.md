@@ -19,13 +19,13 @@ The codebase supports three MCP configuration formats:
 
 ### 1. Add the Config Path Helper
 
-**File:** `src/mcp/identity/paths.js`
+**File:** `src/mcp/identity/paths.js` (and re-export in `src/config/paths.js`)
 
-Add and export a pure helper returning the client's default MCP configuration path:
+Add and export a helper returning the client's default MCP configuration path:
 
 ```javascript
 export function defaultFoobarConfigPath(env = process.env) {
-  const home = userHome(env);
+  const home = env.USERPROFILE || env.HOME || os.homedir();
   return path.join(home, '.foobar', 'mcp.json');
 }
 ```
@@ -37,7 +37,7 @@ export function defaultFoobarConfigPath(env = process.env) {
   if (process.platform === 'win32' && env.APPDATA) {
     return path.join(env.APPDATA, 'Foobar', 'mcp.json');
   }
-  const home = userHome(env);
+  const home = env.USERPROFILE || env.HOME || os.homedir();
   if (process.platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'Foobar', 'mcp.json');
   }
@@ -45,73 +45,47 @@ export function defaultFoobarConfigPath(env = process.env) {
 }
 ```
 
-*(Optional)* Re-export the helper in `src/mcp/clients.js` if external callers or tests import path helpers from there.
-
 ### 2. Add the Declarative Entry to `CLIENT_REGISTRY`
 
 **File:** `src/clients/registry.js`
 
-Import your path helper and add a declarative entry to `CLIENT_REGISTRY` using `jsonMcpSpec(...)` (or `commandMcpSpec(...)`, `remoteMcpSpec(...)`, `nestedTransportMcpSpec(...)`):
+Import your path helper and add an entry to `CLIENT_REGISTRY`:
 
 ```javascript
 {
   id: 'foobar',
   label: 'FooBar IDE',
   aliases: ['foobar-ide'],
-  detect: (env) => dirExists(path.dirname(defaultFoobarConfigPath(env))),
-  mcp: jsonMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath, {
-    urlKey: 'url',               // 'url' | 'httpUrl' | 'serverUrl'
-    authentication: 'env-bearer' // 'env-bearer' | 'oauth'
-  }),
+  setupAlias: 'foobar',
+  mcp: {
+    configKind: 'json',
+    defaultConfigPath: defaultFoobarConfigPath,
+    configPathCandidates: (env) => [defaultFoobarConfigPath(env)],
+    buildSnippet: (mcpUrl, identity, options = {}) =>
+      jsonClientSnippet('foobar', mcpUrl, identity, options),
+    writeConfig: (configPath, mcpUrl, identity, options = {}) =>
+      mergeJsonClientMcpConfig('foobar', configPath, mcpUrl, identity, options.force, options),
+    removeConfig: (configPath, options = {}) =>
+      removeJsonClientMcpConfig('foobar', configPath, options),
+    section: 'mcpServers',
+    serverKind: 'http',           // 'http' | 'mcp-remote' | 'nested-transport'
+    urlKey: 'url',                // 'url' | 'httpUrl' | 'serverUrl'
+    authentication: 'env-bearer', // 'env-bearer' | 'oauth'
+    bearerSyntax: 'env-colon'     // 'env-colon' (${env:XMEMO_KEY}) | 'plain' (${XMEMO_KEY})
+  },
   profile: null,
-  skill: null,
+  skillDir: null,
   pluginId: null,
   doctor: null,
-  setupRecipe: 'standard-mcp',
-  uninstallRecipe: 'standard'
+  detect: async (env, options = {}) => detectClientByCandidates('foobar', env, options)
 }
 ```
 
 Because `src/mcp/formats/json.js` resolves JSON client specs dynamically from `CLIENT_REGISTRY`, **no duplicate array or per-client wrapper functions are needed**.
 
----
-
-## Declarative MCP Spec Options
-
-### HTTP Streamable MCP (`jsonMcpSpec`)
-
-```javascript
-mcp: jsonMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath, {
-  urlKey: 'url',                 // 'url' | 'httpUrl' | 'serverUrl'
-  authentication: 'env-bearer',  // 'env-bearer' | 'oauth'
-  section: 'mcpServers',         // Custom top-level map key if not 'mcpServers'
-  defaultIdentityId: 'foobar',   // Override X-Memory-OS-Agent-ID if shared across variants
-  requiredTopLevel: { schema_version: 1 }, // Preserved if already set
-  extra: { type: 'streamable-http' }       // Additional fields merged into server object
-})
-```
-
-### Command-Based `mcp-remote` (`commandMcpSpec`)
-
-For hosts that launch `npx -y mcp-remote`:
-
-```javascript
-mcp: commandMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath, {
-  section: 'mcpServers' // or 'context_servers' (e.g. Zed)
-})
-```
-
-### Nested Transport (`nestedTransportMcpSpec`)
-
-For hosts using `experimentalModelContextProtocolServers` with nested `transport`:
-
-```javascript
-mcp: nestedTransportMcpSpec('foobar', 'FooBar IDE', defaultFoobarConfigPath)
-```
-
 ### Runtime Registration (`registerClient`)
 
-Tests and embedders can also register or remove clients dynamically at runtime without modifying static files:
+Tests and embedders can also register or remove clients dynamically at runtime:
 
 ```javascript
 import { registerClient, unregisterClient } from './src/clients/registry.js';
@@ -120,14 +94,23 @@ registerClient({
   id: 'custom-agent',
   label: 'Custom Agent',
   aliases: [],
+  setupAlias: 'custom-agent',
   mcp: {
     configKind: 'json',
-    transport: 'http',
-    urlKey: 'url',
-    authentication: 'oauth',
+    defaultConfigPath: () => '/path/to/custom-mcp.json',
+    configPathCandidates: () => ['/path/to/custom-mcp.json'],
+    buildSnippet: (mcpUrl, identity, options = {}) =>
+      jsonClientSnippet('custom-agent', mcpUrl, identity, options),
+    writeConfig: (configPath, mcpUrl, identity, options = {}) =>
+      mergeJsonClientMcpConfig('custom-agent', configPath, mcpUrl, identity, options.force, options),
+    removeConfig: (configPath, options = {}) =>
+      removeJsonClientMcpConfig('custom-agent', configPath, options),
     section: 'mcpServers',
-    defaultConfigPath: (env) => '/path/to/custom-mcp.json'
-  }
+    serverKind: 'http',
+    urlKey: 'url',
+    authentication: 'oauth'
+  },
+  detect: async () => ({ detected: false })
 });
 ```
 
@@ -135,9 +118,10 @@ registerClient({
 
 ## Detection Safety Rules
 
-When implementing `detect(env)` or adding paths scanned by `detectedSetupTargets`:
-- Never use shared parent directories (such as `$HOME`, `~/.config`, `%APPDATA%`, or VS Code's `Code/User`) as sole installation proof for a distinct client—check a client-specific file or subdirectory instead.
-- Respect environment overrides (`HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`, `CODEX_HOME`).
+When implementing `detect(env, options)` or `configPathCandidates(env)`:
+- Return `{ detected: boolean, reason?: string }` (or delegate to `detectClientByCandidates`).
+- Never use shared parent directories (such as `$HOME`, `~/.config`, `%APPDATA%`, or VS Code's `Code/User`) as sole installation proof for a distinct client—check a client-specific file or subdirectory instead (`isGenericSharedParentDir` rejects generic roots).
+- Respect environment overrides (`HOME`, `USERPROFILE`, `APPDATA`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `COPILOT_HOME`, `HERMES_HOME`).
 
 ---
 
@@ -146,12 +130,12 @@ When implementing `detect(env)` or adding paths scanned by `detectedSetupTargets
 After adding a client:
 
 ```bash
-# 1. Static syntax, import graph, and shared-module sync gate
+# 1. Static syntax, import graph, size-cap, and shared-module sync gate
 npm run lint
 
 # 2. Preview generated MCP config and setup plan without touching disk
-node bin/xmemo.js mcp config --client foobar
-node bin/xmemo.js setup foobar --dry-run
+node bin/memory-os.js mcp config --client foobar
+node bin/memory-os.js setup foobar --dry-run
 
 # 3. Run the command-model & full test suite
 npm test

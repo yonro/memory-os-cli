@@ -37,9 +37,12 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 
 const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'catch']);
 
-function canStartRegex(prevToken) {
+function canStartRegex(prevToken, prevPrevToken) {
   if (!prevToken) return true;
   if (prevToken.type === 'ident') {
+    if (prevPrevToken?.type === 'punct' && (prevPrevToken.value === '.' || prevPrevToken.value === '?.')) {
+      return false;
+    }
     return REGEX_PREFIX_KEYWORDS.has(prevToken.value);
   }
   if (prevToken.type === 'punct') {
@@ -159,7 +162,7 @@ export function tokenizeJs(source) {
     }
 
     // RegExp literal
-    if (ch === '/' && canStartRegex(tokens[tokens.length - 1])) {
+    if (ch === '/' && canStartRegex(tokens[tokens.length - 1], tokens[tokens.length - 2])) {
       const startLine = line;
       let j = i + 1;
       let inClass = false;
@@ -221,7 +224,7 @@ export function tokenizeJs(source) {
       continue;
     }
 
-    if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-')) {
+    if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-') || (ch === '?' && source[i + 1] === '.' && !/[0-9]/.test(source[i + 2] ?? ''))) {
       tokens.push({ type: 'punct', value: source.slice(i, i + 2), line, braceDepth, parenDepth, bracketDepth });
       i += 2;
       continue;
@@ -466,8 +469,10 @@ export function parseEsmModule(source) {
       }
 
       if (tokens[j]?.type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'string') {
-        imports.push({ specifier: tokens[j + 1].value, bindings, line: tok.line });
-        i = j + 2;
+        const afterFromIdx = j + 2;
+        const hasJsonAttr = (tokens[afterFromIdx]?.type === 'ident' && (tokens[afterFromIdx].value === 'with' || tokens[afterFromIdx].value === 'assert'));
+        imports.push({ specifier: tokens[j + 1].value, bindings, line: tok.line, hasJsonAttr });
+        i = afterFromIdx;
         continue;
       }
 
@@ -654,7 +659,7 @@ export async function verifyEsmModuleGraph(files, { rootDir = REPO_ROOT } = {}) 
     const fileDir = path.dirname(file);
     const relSource = path.relative(rootDir, file).replace(/\\/g, '/');
 
-    const checkSpecifier = async (specifier, bindings, line) => {
+    const checkSpecifier = async (specifier, bindings, line, hasJsonAttr = false) => {
       if (!isRelativeSpecifier(specifier)) return;
 
       const cleanSpec = specifier.split(/[?#]/)[0];
@@ -675,7 +680,12 @@ export async function verifyEsmModuleGraph(files, { rootDir = REPO_ROOT } = {}) 
             );
           }
         }
-      } else if (targetPath.endsWith('.json') && bindings.length > 0) {
+      } else if (targetPath.endsWith('.json')) {
+        if (!hasJsonAttr) {
+          errors.push(
+            `${relSource}:${line} -> Static JSON import '${specifier}' requires \`with { type: 'json' }\` import attributes`
+          );
+        }
         for (const binding of bindings) {
           if (binding.imported !== 'default') {
             errors.push(
@@ -687,10 +697,10 @@ export async function verifyEsmModuleGraph(files, { rootDir = REPO_ROOT } = {}) 
     };
 
     for (const imp of info.imports) {
-      await checkSpecifier(imp.specifier, imp.bindings, imp.line);
+      await checkSpecifier(imp.specifier, imp.bindings, imp.line, imp.hasJsonAttr);
     }
     for (const re of info.reExports) {
-      await checkSpecifier(re.specifier, re.bindings, re.line);
+      await checkSpecifier(re.specifier, re.bindings, re.line, false);
     }
   }
 
@@ -810,8 +820,17 @@ async function main() {
   if (syntaxExitCode !== 0) {
     process.exit(syntaxExitCode);
   }
+
+  for (const file of files) {
+    const raw = await fs.readFile(file, 'utf8');
+    if (raw.startsWith('#!') && /^#![^\n]*\r\n/.test(raw)) {
+      const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+      console.error(`CRLF shebang detected in executable script (breaks POSIX /usr/bin/env): ${rel}`);
+      process.exit(1);
+    }
+  }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === SCRIPT_PATH) {
+if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === SCRIPT_PATH.toLowerCase()) {
   await main();
 }

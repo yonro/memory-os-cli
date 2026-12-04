@@ -126,13 +126,15 @@ test('skillhub.cn publish workflow structure and safety invariants', async () =>
   assert.match(workflow, /workflow_dispatch/);
   assert.match(workflow, /release_tag/);
 
-  // Secret isolation: secrets are scoped to specific steps, not in job-level env
-  assert.doesNotMatch(workflow, /environment:\s*skillhub/);
+  // Environment protection gate + secret isolation: secrets are scoped to specific steps, not in job-level env
+  assert.match(workflow, /environment:\s*skillhub/);
   const jobEnvMatch = workflow.match(/runs-on:\s*ubuntu-latest\s*\r?\n\s*env:\s*\r?\n([\s\S]*?)\r?\n\s*steps:/);
   assert.ok(jobEnvMatch, 'job-level env block should exist');
   const jobEnv = jobEnvMatch[1];
   assert.doesNotMatch(jobEnv, /SKILLHUB_KEY/);
   assert.doesNotMatch(jobEnv, /GH_TOKEN/);
+  assert.match(workflow, /- name: Install skillhub CLI safely[\s\S]*?SKILLHUB_INSTALLER_SHA256:\s*\${{\s*vars\.SKILLHUB_INSTALLER_SHA256\s*}}/);
+  assert.match(workflow, /sha256sum -c -/);
   assert.match(workflow, /- name: Download and extract Release archive[\s\S]*?GH_TOKEN:\s*\${{\s*github\.token\s*}}/);
   assert.match(workflow, /gh release download "\$RELEASE_TAG" --repo "\$GITHUB_REPOSITORY"/);
   assert.match(workflow, /- name: Authenticate to skillhub\.cn[\s\S]*?SKILLHUB_KEY:\s*\${{\s*secrets\.SKILLHUB_KEY\s*}}/);
@@ -331,17 +333,16 @@ test('workflow hardening: least-privilege top-level permissions, persist-credent
   assert.doesNotMatch(skillRelease, /-H\s+"Authorization:\s*Bearer\s*\$CLAWHUB_TOKEN"/);
   assert.match(skillRelease, /--config <\(printf 'header = "Authorization: Bearer %s"\\n' "\$CLAWHUB_TOKEN"\)/);
 
-  // MCP Registry workflow: environment gate and SHA-256 digest verification before tar extraction
+  // MCP Registry workflow: environment gate, commit==tag verification, and SHA-256 digest verification before tar extraction
   const mcpWorkflow = await readFile(path.join(workflowsDir, 'publish-mcp-registry.yml'), 'utf8');
   assert.match(mcpWorkflow, /environment:\s*mcp-registry/);
+  assert.match(mcpWorkflow, /git rev-parse "refs\/tags\/\$\{REGISTRY_TAG\}\^\{commit\}"/);
   assert.match(mcpWorkflow, /gh api repos\/modelcontextprotocol\/registry\/releases\/latest/);
   assert.match(mcpWorkflow, /sha256sum "\$archive_path"/);
   assert.doesNotMatch(mcpWorkflow, /\|\s*tar\s+xz/);
 
-  // SkillHub workflow: triggers on both release and manual workflow_dispatch runs of Package XMemo Skill release assets
+  // SkillHub workflow: automated workflow_run restricted to 'release' event; manual recovery uses direct workflow_dispatch
   const skillhubWorkflow = await readFile(path.join(workflowsDir, 'publish-skillhub.yml'), 'utf8');
-  assert.match(
-    skillhubWorkflow,
-    /github\.event\.workflow_run\.event == 'release' \|\| github\.event\.workflow_run\.event == 'workflow_dispatch'/
-  );
+  assert.match(skillhubWorkflow, /github\.event\.workflow_run\.event == 'release'/);
+  assert.doesNotMatch(skillhubWorkflow, /github\.event\.workflow_run\.event == 'workflow_dispatch'/);
 });

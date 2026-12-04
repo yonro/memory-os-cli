@@ -37,7 +37,7 @@ jobs:
 
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.ref }}
+          ref: refs/tags/${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 

@@ -8,6 +8,7 @@ export const SCRUBBED_ENV_VARS = [
   'MEMORY_OS_API_KEY',
   'MEMORY_OS_MCP_TOKEN',
   'XMEMO_TOKEN',
+  'XMEMO_PROXY_TOKEN',
   'XMEMO_BASE_URL',
   'XMEMO_URL',
   'MEMORY_OS_BASE_URL',
@@ -21,6 +22,11 @@ export const SCRUBBED_ENV_VARS = [
   'XMEMO_KNOWLEDGE_BASE_ID',
   'XMEMO_OUTPUT_MODE',
   'XMEMO_TIMEOUT_MS',
+  'XMEMO_NO_UPDATE_CHECK',
+  'XMEMO_OVERRIDE_SKILL_TAGS',
+  'XMEMO_ALLOW_LEGACY_CREDENTIAL',
+  'UPDATE_SNAPSHOTS',
+  'ONLINE_SMOKE',
   'MEMORY_OS_CONFIG_HOME',
   'CLAUDECODE',
   'CLAUDE_CODE_ENTRYPOINT',
@@ -79,6 +85,8 @@ export function ensureProcessSandbox() {
   scrubProcessEnvInPlace();
 
   const homeDir = path.join(sandboxRoot, 'home');
+  const tmpDir = path.join(sandboxRoot, 'tmp');
+  const npmCacheDir = path.join(sandboxRoot, 'npm-cache');
   process.env.HOME = homeDir;
   process.env.USERPROFILE = homeDir;
   process.env.APPDATA = path.join(sandboxRoot, 'appdata');
@@ -86,7 +94,11 @@ export function ensureProcessSandbox() {
   process.env.XDG_CONFIG_HOME = path.join(sandboxRoot, 'xdg-config');
   process.env.XDG_DATA_HOME = path.join(sandboxRoot, 'xdg-data');
   process.env.XMEMO_CONFIG_HOME = path.join(sandboxRoot, 'xmemo-config');
-  process.env.npm_config_cache = path.join(sandboxRoot, 'npm-cache');
+  process.env.TMPDIR = tmpDir;
+  process.env.TMP = tmpDir;
+  process.env.TEMP = tmpDir;
+  process.env.npm_config_cache = npmCacheDir;
+  process.env.NPM_CONFIG_CACHE = npmCacheDir;
   process.env.XMEMO_TEST_SANDBOXED = '1';
   process.env.XMEMO_TEST_SANDBOX_ROOT = sandboxRoot;
 

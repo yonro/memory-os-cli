@@ -83,7 +83,7 @@ xmemo setup kiro
 xmemo setup kiro --auth key
 ```
 
-OAuth 默认只请求 `memory:read` 和 `knowledge:read`。需要写入时，在 Kiro OAuth 配置中加入对应 write scope 并重新授权。Key 模式使用 `Bearer ${XMEMO_KEY}`；Key 权限由服务端签发时确定。`xmemo login` 的 CLI 凭据不会自动导入 Kiro。
+OAuth 默认请求 `memory:read`、`memory:write` 和 `knowledge:read`。如需调整权限范围，可在 Kiro OAuth 配置中修改 `oauth.oauthScopes` 并重新授权。Key 模式使用 `Bearer ${XMEMO_KEY}`；Key 权限由服务端签发时确定。`xmemo login` 的 CLI 凭据不会自动导入 Kiro。
 
 已有配置出现反复弹出授权页面、认证成功后仍超时，可先离线检查，再修复：
 
@@ -165,7 +165,7 @@ Cursor 的 CLI 配置使用 `XMEMO_KEY` Bearer Token；只有 Cursor marketplace
 
 > 官方文档：[Copilot CLI 接入指南](https://docs.xmemo.dev/docs/mcp/copilot-cli)
 
-Copilot CLI 需要本地代理（因为它不支持远程 HTTP 直接连接）：
+Copilot CLI 默认使用本地代理模式（也支持通过 `xmemo setup copilot --auth oauth` 配置远程 OAuth 模式）：
 
 ```bash
 # 1. 安装 XMemo CLI
@@ -174,10 +174,10 @@ npm install -g @xmemo/client
 # 2. 登录并保存 token
 xmemo login
 
-# 3. 配置 Copilot CLI
+# 3. 配置 Copilot CLI（默认本地代理；或传 --auth oauth 使用直连 OAuth）
 xmemo setup copilot
 
-# 4. 启动本地代理（保持运行）
+# 4. 本地代理模式下启动代理（保持运行）
 xmemo mcp proxy
 ```
 
@@ -229,7 +229,7 @@ bearer_token_env_var = "XMEMO_KEY"
 
 > 官方文档：[XMemo MCP 概览](https://docs.xmemo.dev/docs/mcp/overview)
 
-配置文件：`~/.gemini/antigravity/mcp_config.json`（Antigravity）或 `~/.gemini/config/mcp_config.json`（Antigravity 2.0）
+配置文件：`~/.gemini/config/mcp_config.json`（Antigravity / Antigravity IDE / Antigravity 2.0 / Antigravity CLI）
 
 ```json
 {
@@ -272,14 +272,13 @@ Antigravity 支持 OAuth，推荐运行 `xmemo setup antigravity`（或 `xmemo s
 }
 ```
 
-**Cline**（`cline_mcp_settings.json`，使用 `url` + `type: "streamableHttp"`）：
+**Cline**（`cline_mcp_settings.json`，使用 `httpUrl`）：
 
 ```json
 {
   "mcpServers": {
     "XMemo": {
-      "type": "streamableHttp",
-      "url": "https://xmemo.dev/mcp",
+      "httpUrl": "https://xmemo.dev/mcp",
       "headers": {
         "Authorization": "Bearer ${env:XMEMO_KEY}",
         "X-Memory-OS-Agent-ID": "cline",

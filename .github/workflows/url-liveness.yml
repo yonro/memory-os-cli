@@ -38,7 +38,8 @@ jobs:
           failed=0
           for url in "${urls[@]}"; do
             echo "Probing $url ..."
-            status=$(curl -s -o /dev/null -w "%{http_code}" -L --connect-timeout 10 --max-time 30 -A "xmemo-url-liveness-check" "$url" || echo "000")
+            status="$(curl -s -o /dev/null -w "%{http_code}" -L --connect-timeout 10 --max-time 30 -A "xmemo-url-liveness-check" "$url" || true)"
+            status="${status:-000}"
             if [ "$status" != "200" ]; then
               echo "::error::Liveness probe failed for $url (HTTP status $status, expected 200)"
               failed=1

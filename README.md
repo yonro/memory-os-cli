@@ -234,7 +234,7 @@ browser authorization.
 ### Local stdio MCP
 
 `xmemo-mcp` is an optional stdio entry point for local CLI/headless clients
-that cannot use the browser OAuth flow. Safe discovery exposes 20 tools, three
+that cannot use the browser OAuth flow. Safe discovery exposes 31 tools, three
 prompts, and two documentation resources without a token. Tool execution uses
 `XMEMO_KEY`, an approved credential written by `xmemo login`, or a static
 token from the launching environment.
@@ -299,8 +299,8 @@ The CLI installs the verified XMemo Skill locally into agent skill folders or a 
 - Installs into client skill directories:
   - **Claude Code**: `~/.claude/skills/xmemo-memory` (global) or `.claude/skills/xmemo-memory` (project with `--project`)
   - **Codex**: `~/.codex/skills/xmemo-memory`
-  - **OpenClaw**: `~/.openclaw/skills/xmemo-memory`
-  - All other 21 clients remain `null` until officially documented.
+  - **OpenClaw**: `~/.openclaw/skills/xmemo`
+  - All other 22 clients remain `null` until officially documented.
 - Defaults to the pinned `@xmemo/skill@1.1.54` release from npm and verifies tarball integrity (sha512 SRI) before extraction.
 - Override version with `--version <semver>` or explicitly opt into the latest release via `--version latest`.
 - For air-gapped or offline installations, install from a local directory or packed tarball with `--from <dir|tgz>` (optional `--integrity <sha512>`).
@@ -887,7 +887,7 @@ Normal releases are produced by GitHub Actions from the exact tagged commit,
 not from a mutable branch checkout or a developer workstation:
 
 ```text
-develop → CLI version sync → test → cli-v tag → GitHub Actions → npm publish --provenance
+main → CLI version sync → test → cli-v tag → GitHub Actions → npm publish --provenance
 ```
 
 The CLI package and hosted MCP service intentionally have separate version

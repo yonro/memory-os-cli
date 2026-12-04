@@ -216,7 +216,7 @@ OAuth 原生配置结构示例：
 
 ### 本地 stdio MCP
 
-`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 20 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
+`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 31 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
 
 全局安装后直接调用：
 
@@ -276,7 +276,7 @@ CLI 支持将经过官方完整性校验的 XMemo Skill 安装至各智能体专
 - 支持安装至客户端技能目录：
   - **Claude Code**: `~/.claude/skills/xmemo-memory` (全局) 或 `.claude/skills/xmemo-memory` (传入 `--project` 时基于项目目录)
   - **Codex**: `~/.codex/skills/xmemo-memory`
-  - **OpenClaw**: `~/.openclaw/skills/xmemo-memory`
+  - **OpenClaw**: `~/.openclaw/skills/xmemo`
   - 其余 21 款客户端在官方文档明确前均设为 `null`
 - 默认安装 npm 上锁定的 `@xmemo/skill@1.1.54` 版本，并在解压前严格校验 tarball 完整性哈希（sha512 SRI）。
 - 可通过 `--version <semver>` 指定特定版本，或显式传入 `--version latest` 获取最新版本。
@@ -836,7 +836,7 @@ node bin/mcp-stdio.js
 正式版本均由 GitHub Actions 在打上 tag 的特定提交上直接构建发布，绝不依赖可变分支或开发者个人工作区：
 
 ```text
-develop → CLI 版本同步 → 测试门禁 → cli-v 标签 → GitHub Actions → npm publish --provenance
+main → CLI 版本同步 → 测试门禁 → cli-v 标签 → GitHub Actions → npm publish --provenance
 ```
 
 CLI 工具包与托管 MCP 服务保持独立的版本管理轨道：
@@ -861,7 +861,7 @@ CLI 工具包与托管 MCP 服务保持独立的版本管理轨道：
 | **AI 可读索引** | [xmemo.dev/llms.txt](https://xmemo.dev/llms.txt) |
 
 - [XMemo 官网](https://xmemo.dev)
-- [MCP 服务端参考](./MCP-README.md)
+- [MCP 服务端参考](./MCP-README_CN.md)
 - [接入新客户端指南](./ADDING_CLIENTS.md)
 - [问题反馈 (Issues)](https://github.com/yonro/memory-os-cli/issues)
 - [版本发布记录 (Releases)](https://github.com/yonro/memory-os-cli/releases)

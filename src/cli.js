@@ -25,6 +25,8 @@ import { pluginCommand } from './commands/plugin.js';
 import { initCommand } from './commands/init.js';
 import { envCommand, writePrivacy } from './config/env.js';
 import { UsageError } from './core/errors.js';
+import { sanitizeSensitiveValue } from './shared/origin-guard.js';
+import { sanitizeTerminalText } from './core/runtime.js';
 import { writeHelp, writeHelpJson } from './ui/help.js';
 import { defaultIo, writeLine } from './core/io.js';
 import { contextCommand, memoryCommand, restartCommand, stateCommand } from './commands/service.js';
@@ -196,7 +198,9 @@ export async function run(args, io = defaultIo()) {
     if (command === 'dream') return await dreamCommand(args.slice(1), io);
     if (command === 'cloud-skill') return await cloudSkillCommand(args.slice(1), io);
 
-    throw new UsageError(`Unknown command: ${command}`);
+    const safeUnknown = sanitizeSensitiveValue(sanitizeTerminalText(command, 80))
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1[REDACTED]@');
+    throw new UsageError(`Unknown command: ${safeUnknown}`);
   } catch (error) {
     if (hasFlag(args, '--json')) {
       const leading = [];

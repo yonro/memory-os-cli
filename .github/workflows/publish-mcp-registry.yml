@@ -51,6 +51,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$REGISTRY_TAG" =~ ^mcp-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag_commit="$(git rev-parse "refs/tags/${REGISTRY_TAG}^{commit}")"
+          head_commit="$(git rev-parse HEAD)"
+          if [[ "$head_commit" != "$tag_commit" ]]; then
+            echo "Checked-out commit ($head_commit) does not match signed/tagged release $REGISTRY_TAG ($tag_commit)." >&2
+            exit 1
+          fi
           node scripts/check-release-version.mjs --channel mcp --tag "$REGISTRY_TAG"
 
       - name: Install MCP Registry publisher

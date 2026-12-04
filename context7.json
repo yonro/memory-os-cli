@@ -19,7 +19,8 @@
   ],
   "excludeFiles": [
     "package-lock.json",
-    "glama.json"
+    "glama.json",
+    "ADDING_CLIENTS.md"
   ],
   "rules": [
     "Use https://xmemo.dev/mcp as the canonical hosted XMemo MCP endpoint.",
