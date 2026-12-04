@@ -14,6 +14,18 @@ jobs:
     name: Check Canonical Documentation and Endpoint Liveness
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.22.0'
+
+      - name: Check documentation verification freshness
+        shell: bash
+        run: node scripts/check-doc-freshness.mjs
+
       - name: Probe canonical documentation and well-known endpoints
         shell: bash
         run: |

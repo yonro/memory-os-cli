@@ -2,7 +2,7 @@ import {
   COMMAND_NAME,
   PRODUCT_NAME
 } from '../core/constants.js';
-import { writeLine } from '../core/io.js';
+import { readLineFromStdin, writeLine } from '../core/io.js';
 
 export async function confirmUninstall(plan, io) {
   const targets = plan.removed.length;
@@ -14,19 +14,8 @@ export async function confirmUninstall(plan, io) {
     ? `${PRODUCT_NAME} would remove entries from ${targets} client config(s). Continue? [y/N]`
     : `Remove ${PRODUCT_NAME} entries from ${targets} client config(s)? [y/N]`;
   writeLine(io.stdout, prompt);
-  const answer = (await readLine(io.stdin)).trim().toLowerCase();
+  const answer = (await readLineFromStdin(io.stdin)).trim().toLowerCase();
   return answer === 'y' || answer === 'yes';
-}
-
-async function readLine(stdin) {
-  let input = '';
-  for await (const chunk of stdin) {
-    input += chunk;
-    if (input.includes('\n')) {
-      break;
-    }
-  }
-  return input.split(/\r?\n/, 1)[0] ?? '';
 }
 
 export function writeUninstallSummary(plan, io, { isPreview = false } = {}) {

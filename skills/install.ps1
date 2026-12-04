@@ -6,7 +6,8 @@ function Resolve-Target {
   $targetWarning = $null
   $resolvedDir = $null
 
-  $homeDir = if ($env:HOME) { $env:HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { (Get-Item -LiteralPath '~').FullName }
+  $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { (Get-Item -LiteralPath '~').FullName }
+  if (-not $IsWindows -and $env:HOME) { $homeDir = $env:HOME }
   $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $homeDir '.codex' }
   $claudeHome = Join-Path $homeDir '.claude'
 
@@ -72,7 +73,14 @@ To install for a specific agent, set XMEMO_SKILL_AGENT=claude-code|codex or XMEM
     InstallDir = $resolvedDir
     Agent      = $targetAgent
     Warning    = $targetWarning
+    HomeDir    = $homeDir
   }
+}
+
+function Test-TrustedRedirectHost([string]$CandidateHost, [string]$BaseHost) {
+  $h = $CandidateHost.ToLowerInvariant()
+  $b = $BaseHost.ToLowerInvariant()
+  return ($h -eq $b) -or ($h -eq 'xmemo.dev') -or $h.EndsWith('.xmemo.dev') -or ($h -eq 'github.com') -or $h.EndsWith('.githubusercontent.com')
 }
 
 $targetInfo = Resolve-Target
@@ -88,25 +96,51 @@ if ($env:XMEMO_SKILL_RESOLVE_ONLY -eq '1') {
   exit 0
 }
 
+$fullTarget = [System.IO.Path]::GetFullPath($installDir)
+$rootPath = [System.IO.Path]::GetPathRoot($fullTarget)
+$cwdFull = [System.IO.Path]::GetFullPath((Get-Location).Path)
+$homeFull = [System.IO.Path]::GetFullPath($targetInfo.HomeDir)
+
+if ($fullTarget -eq $rootPath -or $fullTarget -eq $cwdFull -or $fullTarget -eq $homeFull) {
+  throw "Refusing unsafe installation destination: $installDir"
+}
+
 $baseUrl = if ($env:XMEMO_BASE_URL) { $env:XMEMO_BASE_URL.TrimEnd('/') } else { 'https://xmemo.dev' }
 $packageUrl = [Uri]"$baseUrl/v1/skill/package"
-$tempBase = [System.IO.Path]::GetTempPath()
-$tempDir = Join-Path $tempBase "xmemo-skill.tmp.$PID"
-
 if ($packageUrl.Scheme -ne 'https') { throw 'XMemo Skill installer requires an HTTPS XMEMO_BASE_URL.' }
 
-if (Test-Path -LiteralPath $installDir) {
+if (Test-Path -LiteralPath $fullTarget) {
+  $existingItem = Get-Item -LiteralPath $fullTarget -Force
+  if ($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+    throw "Refusing symbolic link or junction destination: $installDir"
+  }
   if ($env:XMEMO_SKILL_FORCE -ne '1') {
     throw "Destination already exists: $installDir (set XMEMO_SKILL_FORCE=1 to replace and back up)"
   }
+  if (Test-Path -LiteralPath (Join-Path $fullTarget '.git')) {
+    throw "Refusing to overwrite Git repository root: $installDir"
+  }
+  if ($existingItem.PSIsContainer) {
+    $hasSkillMd = Test-Path -LiteralPath (Join-Path $fullTarget 'SKILL.md') -PathType Leaf
+    $hasSkillScript = Test-Path -LiteralPath (Join-Path (Join-Path $fullTarget 'scripts') 'xmemo-skill.mjs') -PathType Leaf
+    $children = @(Get-ChildItem -LiteralPath $fullTarget -Force)
+    if ($children.Count -gt 0 -and -not $hasSkillMd -and -not $hasSkillScript) {
+      throw "Refusing to overwrite non-empty non-skill directory: $installDir"
+    }
+  }
 }
+
+$nonce = [System.Guid]::NewGuid().ToString('N')
+$tempBase = [System.IO.Path]::GetTempPath()
+$tempDir = Join-Path $tempBase "xmemo-skill.$PID.$nonce"
 
 $handler = [System.Net.Http.HttpClientHandler]::new()
 $handler.AllowAutoRedirect = $false
 $client = [System.Net.Http.HttpClient]::new($handler)
 try {
   $extractDir = Join-Path $tempDir 'extract'
-  New-Item -ItemType Directory -Path $tempDir, $extractDir -Force | Out-Null
+  New-Item -ItemType Directory -Path $tempDir | Out-Null
+  New-Item -ItemType Directory -Path $extractDir | Out-Null
   $archivePath = Join-Path $tempDir 'xmemo-skill.tar.gz'
 
   $uri = $packageUrl
@@ -118,6 +152,9 @@ try {
       $nextUri = [Uri]::new($uri, $response.Headers.Location)
       $response.Dispose()
       if ($nextUri.Scheme -ne 'https') { throw 'Refusing a non-HTTPS redirect.' }
+      if (-not (Test-TrustedRedirectHost -CandidateHost $nextUri.Host -BaseHost $packageUrl.Host)) {
+        throw "Refusing untrusted redirect host: $($nextUri.Host)"
+      }
       $uri = $nextUri
       continue
     }
@@ -132,38 +169,51 @@ try {
   $tarCmd = if (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) { 'tar.exe' } else { 'tar' }
   & $tarCmd -xzf $archivePath -C $extractDir
   if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed.' }
-  $scriptCheck = Join-Path (Join-Path $extractDir 'scripts') 'xmemo-skill.mjs'
-  # Validate that archive contains scripts\xmemo-skill.mjs
+
+  $reparseEntries = @(Get-ChildItem -LiteralPath $extractDir -Recurse -Force | Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint })
+  if ($reparseEntries.Count -gt 0) {
+    throw 'Archive contains disallowed symbolic links or reparse points.'
+  }
+
+  $scriptCheck = Join-Path $extractDir 'scripts\xmemo-skill.mjs'
   if (-not (Test-Path -LiteralPath $scriptCheck -PathType Leaf)) {
     throw 'Archive does not contain xmemo-skill.'
   }
 
-  if (Test-Path -LiteralPath $installDir) {
-    $homeDir = if ($env:HOME) { $env:HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { (Get-Item -LiteralPath '~').FullName }
+  if (Test-Path -LiteralPath $fullTarget) {
     $backupAgent = if ($agent) { $agent } else { 'standalone' }
-    $backupDir = Join-Path (Join-Path (Join-Path $homeDir '.xmemo') 'backups') (Join-Path 'skills' $backupAgent)
-    $timestamp = Get-Date -Format 'yyyyMMddHHmmss'
-    $leafName = Split-Path -Leaf $installDir
+    $backupDir = Join-Path (Join-Path (Join-Path $targetInfo.HomeDir '.xmemo') 'backups') (Join-Path 'skills' $backupAgent)
+    $timestamp = "$(Get-Date -Format 'yyyyMMddHHmmss')-$PID-$($nonce.Substring(0, 6))"
+    $leafName = Split-Path -Leaf $fullTarget
     $backupPath = Join-Path $backupDir "$leafName-$timestamp"
     if (-not (Test-Path -LiteralPath $backupDir)) {
       New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
     }
-    Move-Item -LiteralPath $installDir -Destination $backupPath
+    Move-Item -LiteralPath $fullTarget -Destination $backupPath
     Write-Output "Backed up existing installation to $backupPath"
   }
 
-  $parentDir = Split-Path -Parent $installDir
+  $parentDir = Split-Path -Parent $fullTarget
   if ($parentDir -and -not (Test-Path -LiteralPath $parentDir)) {
     New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
   }
+  $destStaging = Join-Path $parentDir ".xmemo-staging-$nonce"
   try {
-    Move-Item -LiteralPath $extractDir -Destination $installDir
+    Move-Item -LiteralPath $extractDir -Destination $fullTarget
   } catch {
-    Copy-Item -LiteralPath $extractDir -Destination $installDir -Recurse
+    Copy-Item -LiteralPath $extractDir -Destination $destStaging -Recurse
+    Move-Item -LiteralPath $destStaging -Destination $fullTarget
+  } finally {
+    if (Test-Path -LiteralPath $destStaging) {
+      Remove-Item -LiteralPath $destStaging -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 
-  $absInstallDir = (Get-Item -LiteralPath $installDir).FullName
-  $doctorScript = Join-Path (Join-Path $absInstallDir 'scripts') 'xmemo-skill.mjs'
+  $absInstallDir = (Get-Item -LiteralPath $fullTarget).FullName
+  $doctorScript = Join-Path $absInstallDir 'scripts\xmemo-skill.mjs'
+  if (-not (Test-Path -LiteralPath $doctorScript -PathType Leaf)) {
+    throw "Installation verification failed: missing $doctorScript"
+  }
 
   Write-Output "Installed XMemo Skill to $absInstallDir"
   Write-Output ""
@@ -173,6 +223,5 @@ try {
   Write-Output "Restart or reload your agent to pick up the skill."
 } finally {
   $client.Dispose()
-  if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force }
+  if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-

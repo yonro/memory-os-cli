@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 import { hasFlag, optionValue } from '../core/args.js';
 import { COMMAND_NAME } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { writeLine } from '../core/io.js';
+import { readLineFromStdin, writeLine } from '../core/io.js';
+import { sanitizeSubprocessEnv, spawnSafeProcess, userHome } from '../core/runtime.js';
 import {
   allPlugins,
   getPlugin,
@@ -19,9 +19,10 @@ export function writePluginHelp(io) {
   writeLine(io.stdout, `  ${COMMAND_NAME} plugin list [--all] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} plugin info <id> [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} plugin install <id> [--dry-run] [--yes] [--open] [--dir <path>] [--profile <name>] [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} plugin remove <id> [--dry-run] [--yes] [--dir <path>] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} plugin status [<id>] [--all] [--json]`);
   writeLine(io.stdout, '');
-  writeLine(io.stdout, 'Inspect, install, and manage XMemo agent plugins from the static index.');
+  writeLine(io.stdout, 'Inspect, install, remove, and manage XMemo agent plugins from the static index.');
   return 0;
 }
 
@@ -40,83 +41,37 @@ function validatePluginIdArg(rawId, context) {
   return plugin;
 }
 
-function userHome(env) {
-  return env?.USERPROFILE || env?.HOME || os.homedir();
-}
-
 function defaultGitDir(plugin, io) {
   return path.join(userHome(io?.env), '.xmemo', 'plugins', plugin.id);
 }
 
-async function readLineFromStdin(stdin) {
-  if (!stdin) return '';
-  if (!stdin._asyncIterator) {
-    if (typeof stdin[Symbol.asyncIterator] !== 'function') return '';
-    stdin._asyncIterator = stdin[Symbol.asyncIterator]();
-    stdin._buffer = '';
-  }
-  while (true) {
-    const nl = stdin._buffer.indexOf('\n');
-    if (nl !== -1) {
-      const line = stdin._buffer.slice(0, nl);
-      stdin._buffer = stdin._buffer.slice(nl + 1);
-      return line.replace(/\r$/, '');
-    }
-    const { value, done } = await stdin._asyncIterator.next();
-    if (done) {
-      const line = stdin._buffer;
-      stdin._buffer = '';
-      return line.replace(/\r$/, '');
-    }
-    stdin._buffer += typeof value === 'string' ? value : value?.toString('utf8') ?? '';
-  }
-}
-
-function sanitizeEnv(env = {}) {
-  const sanitized = { ...env };
-  delete sanitized.XMEMO_KEY;
-  delete sanitized.MEMORY_OS_MCP_TOKEN;
-  delete sanitized.XMEMO_TOKEN;
-  return sanitized;
-}
-
 export async function openBrowser(url, io = {}) {
-  if (typeof io.openBrowser === 'function') {
-    return await io.openBrowser(url);
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new UsageError('Refusing to open an invalid browser URL.');
   }
+  if (parsed.protocol !== 'https:' || /[\s"'`\u0000-\u001f\u007f]/.test(url)) {
+    throw new UsageError('Refusing to open a non-HTTPS or unsafe browser URL.');
+  }
+  if (typeof io.openBrowser === 'function') {
+    return await io.openBrowser(parsed.toString());
+  }
+  const safeUrl = parsed.toString();
   if (process.platform === 'win32') {
-    spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+    spawn('rundll32', ['url.dll,FileProtocolHandler', safeUrl], { detached: true, stdio: 'ignore', shell: false }).unref();
   } else if (process.platform === 'darwin') {
-    spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+    spawn('open', [safeUrl], { detached: true, stdio: 'ignore', shell: false }).unref();
   } else {
-    spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    spawn('xdg-open', [safeUrl], { detached: true, stdio: 'ignore', shell: false }).unref();
   }
 }
 
 async function execPluginProcess(command, args, io, options = {}) {
-  const spawnFn = io.spawn ?? spawn;
-  const env = sanitizeEnv(io.env ?? process.env);
+  const env = sanitizeSubprocessEnv(io.env ?? process.env);
   const cwd = options.cwd ?? io.cwd ?? process.cwd();
-  return await new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawnFn(command, args, {
-        cwd,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-    } catch (err) {
-      return reject(err);
-    }
-    let stdout = '';
-    let stderr = '';
-    child.stdout?.on('data', (c) => { stdout += String(c); });
-    child.stderr?.on('data', (c) => { stderr += String(c); });
-    child.on('error', reject);
-    child.on('close', (code) => {
-      resolve({ code: code ?? 0, stdout, stderr });
-    });
-  });
+  return await spawnSafeProcess(command, args, io, { cwd, env, stream: false });
 }
 
 async function pluginList(args, io) {
@@ -701,8 +656,106 @@ async function pluginStatus(args, io) {
   return 0;
 }
 
+async function pluginRemove(args, io) {
+  const dir = optionValue(args, '--dir');
+  const positional = extractPositionalArgs(args.slice(1), ['--dir']);
+  if (positional.length === 0) {
+    throw new UsageError(`plugin remove requires <id>. Supported plugins: ${supportedPluginIds().join(', ')}.`);
+  }
+  if (positional.length > 1) {
+    throw new UsageError('plugin remove accepts only one <id>.');
+  }
+  const plugin = validatePluginIdArg(positional[0], 'remove');
+  const dryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
+  const yes = hasFlag(args, '--yes') || hasFlag(args, '-y');
+  const json = hasFlag(args, '--json');
+
+  if (plugin.kind === 'mcp') {
+    const removeCmd = `${COMMAND_NAME} uninstall ${plugin.clientId}`;
+    if (json) {
+      writeLine(io.stdout, JSON.stringify({
+        id: plugin.id,
+        kind: 'mcp',
+        status: 'mcp-pointer',
+        removeCommand: removeCmd
+      }, null, 2));
+      return 0;
+    }
+    writeLine(io.stdout, `${plugin.label} uses MCP integration. Run: ${removeCmd}`);
+    return 0;
+  }
+
+  if (plugin.kind === 'git-dir') {
+    const targetDir = dir
+      ? path.resolve(io.cwd ?? process.cwd(), dir)
+      : defaultGitDir(plugin, io);
+    const exists = existsSync(targetDir);
+    if (dryRun) {
+      if (json) {
+        writeLine(io.stdout, JSON.stringify({
+          id: plugin.id,
+          kind: 'git-dir',
+          dryRun: true,
+          targetDir,
+          wouldRemove: exists,
+          removed: false
+        }, null, 2));
+      } else {
+        writeLine(io.stdout, exists
+          ? `[dry-run] Would remove plugin clone at ${targetDir}`
+          : `[dry-run] Plugin directory does not exist at ${targetDir}`);
+      }
+      return 0;
+    }
+    if (!exists) {
+      if (json) {
+        writeLine(io.stdout, JSON.stringify({ id: plugin.id, kind: 'git-dir', removed: false, targetDir, reason: 'not_installed' }, null, 2));
+      } else {
+        writeLine(io.stdout, `Plugin ${plugin.label} is not installed at ${targetDir}.`);
+      }
+      return 0;
+    }
+    const gitMarker = existsSync(path.join(targetDir, '.git'));
+    if (!gitMarker) {
+      throw new UsageError(`Refusing to remove "${targetDir}": not a git plugin clone.`);
+    }
+    if (!yes) {
+      if (json) {
+        writeLine(io.stdout, JSON.stringify({ id: plugin.id, kind: 'git-dir', removed: false, targetDir, consentRequired: true }, null, 2));
+        return 0;
+      }
+      writeLine(io.stdout, `Remove ${plugin.label} directory at ${targetDir}? [y/N]`);
+      const ans = (await readLineFromStdin(io.stdin)).trim().toLowerCase();
+      if (ans !== 'y' && ans !== 'yes') {
+        writeLine(io.stdout, 'Removal cancelled.');
+        return 0;
+      }
+    }
+    await fs.rm(targetDir, { recursive: true, force: true });
+    if (json) {
+      writeLine(io.stdout, JSON.stringify({ id: plugin.id, kind: 'git-dir', removed: true, targetDir }, null, 2));
+    } else {
+      writeLine(io.stdout, `✓ Removed ${plugin.label} at ${targetDir}`);
+    }
+    return 0;
+  }
+
+  if (json) {
+    writeLine(io.stdout, JSON.stringify({
+      id: plugin.id,
+      kind: plugin.kind,
+      status: 'manual-uninstall',
+      docs: plugin.docs
+    }, null, 2));
+    return 0;
+  }
+  writeLine(io.stdout, `To remove ${plugin.label} (${plugin.kind}), see host plugin manager or documentation: ${plugin.docs}`);
+  return 0;
+}
+
 export async function pluginCommand(args, io) {
-  const subcommand = args[0] ?? 'help';
+  const rawSub = args[0] ?? 'help';
+  const subcommand = rawSub === 'uninstall' ? 'remove' : rawSub;
 
   if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h' || subcommand.startsWith('-') || hasFlag(args, '--help') || hasFlag(args, '-h')) {
     if (hasFlag(args, '--json')) {
@@ -711,7 +764,7 @@ export async function pluginCommand(args, io) {
         ok: true,
         command: 'plugin',
         data: {
-          subcommands: ['list', 'info', 'install', 'status'],
+          subcommands: ['list', 'info', 'install', 'remove', 'status'],
           plugins: supportedPluginIds()
         },
         error: null
@@ -733,9 +786,13 @@ export async function pluginCommand(args, io) {
     return await pluginInstall(args, io);
   }
 
+  if (subcommand === 'remove') {
+    return await pluginRemove(args, io);
+  }
+
   if (subcommand === 'status') {
     return await pluginStatus(args, io);
   }
 
-  throw new UsageError(`Unknown plugin subcommand: "${subcommand}". Supported subcommands: list, info, install, status.`);
+  throw new UsageError(`Unknown plugin subcommand: "${rawSub}". Supported subcommands: list, info, install, remove, status.`);
 }

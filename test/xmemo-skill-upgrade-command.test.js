@@ -259,7 +259,7 @@ test('upgrade command performs zero child_process calls and never mutates cache 
     await fs.mkdir(dotXmemo, { recursive: true });
     await fs.writeFile(cacheFile, JSON.stringify(initialCache, null, 2) + '\n', 'utf8');
 
-    const res = await runSkill(['upgrade', '--json'], { homeDir: tempHome });
+    const res = await runSkill(['upgrade', '--json', '--base-url', 'http://127.0.0.1:1'], { homeDir: tempHome });
     assert.equal(res.code, 0);
 
     // Assert cache was NOT updated or touched by upgrade command

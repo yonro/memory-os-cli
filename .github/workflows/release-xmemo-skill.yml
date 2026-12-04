@@ -13,15 +13,55 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  package:
-    # Keep CLI v<CLI semver> npm releases and Skill releases independent.
+  verify:
     if: >-
       (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'skill-v')) ||
       (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'skill-v'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+    steps:
+      - name: Validate Skill Release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^skill-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skill releases must use a skill-v<major>.<minor>.<patch> tag; got: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+      - name: Check out the released tag
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22.22.0'
+          cache: npm
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Verify release packaging drill
+        run: node scripts/verify-release-packaging.mjs
+
+  package:
+    # Keep CLI v<CLI semver> npm releases and Skill releases independent.
+    needs: verify
+    if: >-
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'skill-v')) ||
+      (github.event_name == 'workflow_dispatch' && startsWith(inputs.release_tag, 'skill-v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       XMEMO_BASE_URL: https://xmemo.dev
@@ -36,9 +76,15 @@ jobs:
           fi
 
       - name: Check out the released tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22.22.0'
 
       - name: Verify tag matches Skill source version
         shell: bash
@@ -287,10 +333,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '22.22.0'
           package-manager-cache: false
       - name: Install pinned ClawHub CLI
-        run: npm install --global clawhub@0.25.1
+        run: npm install --global clawhub@0.25.1 --ignore-scripts
       - name: Verify the Release payload against its tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -315,14 +361,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^skill-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           export CLAWHUB_CONFIG_PATH="$RUNNER_TEMP/xmemo-clawhub-config.json"
           : "${CLAWHUB_TOKEN:?Configure CLAWHUB_TOKEN in the clawhub environment}"
           version="${RELEASE_TAG#skill-v}"
           payload="$RUNNER_TEMP/xmemo-clawhub-payload"
           api="https://clawhub.ai/api/v1/skills/xmemo"
-          auth=(-H "Authorization: Bearer $CLAWHUB_TOKEN")
           publication() {
-            curl --silent --show-error --max-time 30 "${auth[@]}" \
+            curl --silent --show-error --max-time 30 \
+              --config <(printf 'header = "Authorization: Bearer %s"\n' "$CLAWHUB_TOKEN") \
               --output "$RUNNER_TEMP/xmemo-publication.json" --write-out '%{http_code}' \
               "$api/versions/$1/publication?ownerHandle=xmemo"
           }
@@ -428,28 +475,38 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
     steps:
+      - name: Validate Skill Release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^skill-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skill releases must use a skill-v<major>.<minor>.<patch> tag; got: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
       - name: Check out the released tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '22.22.0'
 
       - name: Install pinned npm for Trusted Publishing (OIDC)
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g npm@11.6.4
+          npm install -g npm@11.6.4 --ignore-scripts
           npm --version
 
       - name: Build standalone @xmemo/skill npm package
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/build-skill-npm-package.mjs --out dist/npm-skill
+          node scripts/build-skill-npm-package.mjs --out dist/npm-skill --clean
 
       - name: Verify package version matches release tag
         shell: bash

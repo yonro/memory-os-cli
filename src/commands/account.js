@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { hasFlag } from '../core/args.js';
 import { COMMAND_NAME } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { writeLine } from '../core/io.js';
+import { readLineFromStdin, writeLine } from '../core/io.js';
 import { credentialsPath } from '../network/auth.js';
 import {
   credentialStatusCommand,
@@ -12,17 +12,7 @@ import {
   writeTokenHelp
 } from './auth.js';
 
-async function readLineFromStdin(stdin) {
-  if (!stdin) return '';
-  let input = '';
-  for await (const chunk of stdin) {
-    input += chunk;
-    if (input.includes('\n')) {
-      break;
-    }
-  }
-  return input.split(/\r?\n/, 1)[0] ?? '';
-}
+const ALLOWED_LOGOUT_FLAGS = new Set(['--yes', '-y', '--json', '--dry-run', '--preview']);
 
 export function writeAccountHelp(io, subcommand) {
   if (subcommand === 'login') {
@@ -31,7 +21,7 @@ export function writeAccountHelp(io, subcommand) {
   }
   if (subcommand === 'logout') {
     writeLine(io.stdout, 'Account logout command:');
-    writeLine(io.stdout, `  ${COMMAND_NAME} account logout [--yes] [--json]`);
+    writeLine(io.stdout, `  ${COMMAND_NAME} account logout [--yes] [--dry-run] [--json]`);
     writeLine(io.stdout, '');
     writeLine(io.stdout, 'Remove locally stored XMemo credentials owned by the CLI.');
     writeLine(io.stdout, 'Client MCP configurations and agent-managed OAuth sessions are not modified.');
@@ -51,7 +41,7 @@ export function writeAccountHelp(io, subcommand) {
 
   writeLine(io.stdout, 'Account commands:');
   writeLine(io.stdout, `  ${COMMAND_NAME} account login [--base-url <url>] [--allow-plaintext] [--json]`);
-  writeLine(io.stdout, `  ${COMMAND_NAME} account logout [--yes] [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} account logout [--yes] [--dry-run] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} account status [--verify] [--base-url <url>] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} account token <status|add|set> [--json]`);
   writeLine(io.stdout, '');
@@ -61,12 +51,54 @@ export function writeAccountHelp(io, subcommand) {
 }
 
 export async function accountLogout(args, io) {
+  for (const arg of args) {
+    if (arg.startsWith('-')) {
+      if (!ALLOWED_LOGOUT_FLAGS.has(arg)) {
+        throw new UsageError(`Unsupported account logout option: ${arg}`);
+      }
+    } else {
+      throw new UsageError(`account logout does not accept positional arguments: ${arg}`);
+    }
+  }
+
   const yes = hasFlag(args, '--yes') || hasFlag(args, '-y');
   const isJson = hasFlag(args, '--json');
+  const dryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
   const credPath = credentialsPath(io.env);
 
   const stat = await fs.stat(credPath).catch(() => null);
   const exists = Boolean(stat && stat.isFile());
+
+  if (dryRun) {
+    if (isJson) {
+      writeLine(io.stdout, JSON.stringify({
+        schemaVersion: '1',
+        ok: true,
+        command: 'account.logout',
+        dryRun: true,
+        removed: false,
+        wouldRemove: exists,
+        path: credPath,
+        clientConfigsPreserved: true,
+        data: {
+          dryRun: true,
+          removed: false,
+          wouldRemove: exists,
+          path: credPath,
+          clientConfigsPreserved: true
+        },
+        error: null
+      }, null, 2));
+      return 0;
+    }
+    if (exists) {
+      writeLine(io.stdout, `[dry-run] Would remove local credential file: ${credPath}`);
+    } else {
+      writeLine(io.stdout, `[dry-run] No local XMemo credential file found at ${credPath}.`);
+    }
+    writeLine(io.stdout, 'Client MCP configurations and agent-managed OAuth sessions would not be modified.');
+    return 0;
+  }
 
   if (!exists) {
     if (isJson) {
@@ -172,7 +204,7 @@ export async function accountCommand(args, io) {
   }
 
   if (subcommand === 'status') {
-    return await credentialStatusCommand(optionArgs, io, { mode: 'auth' });
+    return await credentialStatusCommand(optionArgs, io, { mode: 'account' });
   }
 
   if (subcommand === 'token') {

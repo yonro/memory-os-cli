@@ -110,7 +110,8 @@ export async function uninstallCommand(args, io) {
   }
 
   if (!skipConfirm) {
-    if (io.stdin.isTTY === false) {
+    const isNonInteractive = io.stdin?.isTTY === false || (io.stdin === process.stdin && !process.stdin.isTTY);
+    if (isNonInteractive) {
       throw new UsageError('Uninstall requires --yes or --dry-run when stdin is not interactive.');
     }
     const confirmed = await confirmUninstall(plan, io);

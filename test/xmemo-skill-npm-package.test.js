@@ -9,9 +9,16 @@ import { fileURLToPath } from 'node:url';
 import {
   buildSkillNpmPackage,
   collectSourceFiles,
+  extractSkillMdVersion,
   extractSkillVersion,
   isSensitiveName,
 } from '../scripts/build-skill-npm-package.mjs';
+import {
+  isAllowedCliPackPath,
+  isSensitiveCliPackSegment,
+  validateCliPackManifest,
+  verifyCliPack,
+} from '../scripts/verify-cli-pack.mjs';
 import { atomicInstall } from '../packages/skill-installer/install.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -91,7 +98,7 @@ test('builder script: builds standalone @xmemo/skill npm package with verified m
     assert.equal(pkgJson.type, 'module');
     assert.deepEqual(pkgJson.bin, { 'xmemo-skill': 'bin/install.mjs' });
     assert.deepEqual(pkgJson.files, ['bin', 'skill', 'README.md', 'LICENSE']);
-    assert.equal(pkgJson.engines?.node, '>=20.0.0');
+    assert.equal(pkgJson.engines?.node, '>=22.22.0');
     assert.equal(pkgJson.license, 'MIT');
     assert.equal(pkgJson.dependencies, undefined);
     assert.equal(pkgJson.devDependencies, undefined);
@@ -170,6 +177,104 @@ test('builder script: refuses non-empty output directory', async () => {
   } finally {
     await rm(tmpOut, { recursive: true, force: true });
   }
+});
+
+test('builder script: supports --clean rebuild and refuses dangerous clean targets', async () => {
+  const tmpOut = await mkdtemp(path.join(os.tmpdir(), 'xmemo-npm-clean-'));
+  try {
+    await writeFile(path.join(tmpOut, 'stale-artifact.txt'), 'remove me', 'utf8');
+
+    const cliRes = await runChildProcess(process.execPath, [
+      builderScriptPath,
+      '--out',
+      tmpOut,
+      '--clean',
+    ]);
+    assert.equal(cliRes.code, 0, cliRes.stderr);
+    await assert.rejects(access(path.join(tmpOut, 'stale-artifact.txt')), { code: 'ENOENT' });
+
+    const pkgJson = JSON.parse(await readFile(path.join(tmpOut, 'package.json'), 'utf8'));
+    assert.equal(pkgJson.name, '@xmemo/skill');
+    assert.equal(pkgJson.engines?.node, '>=22.22.0');
+
+    // Refuses cleaning repoRoot or skill sourceDir
+    await assert.rejects(
+      () => buildSkillNpmPackage({ outDir: repoRoot, clean: true }),
+      /Refusing to clean repository root/
+    );
+    await assert.rejects(
+      () => buildSkillNpmPackage({ outDir: sourceSkillDir, clean: true }),
+      /Refusing to clean skill source directory/
+    );
+  } finally {
+    await rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test('builder script: rejects SKILL.md frontmatter version mismatch against scripts/xmemo-skill.mjs', async () => {
+  const tmpSource = await mkdtemp(path.join(os.tmpdir(), 'xmemo-npm-ver-mismatch-'));
+  const tmpOut = await mkdtemp(path.join(os.tmpdir(), 'xmemo-npm-ver-out-'));
+  try {
+    await cp(sourceSkillDir, tmpSource, { recursive: true });
+    const skillMdPath = path.join(tmpSource, 'SKILL.md');
+    const originalMd = await readFile(skillMdPath, 'utf8');
+    const actualMdVersion = await extractSkillMdVersion(skillMdPath);
+    assert.match(actualMdVersion, /^\d+\.\d+\.\d+$/);
+
+    const driftedMd = originalMd.replace(/^version:\s*".*"$/m, 'version: "9.9.9"');
+    await writeFile(skillMdPath, driftedMd, 'utf8');
+
+    await assert.rejects(
+      () => buildSkillNpmPackage({ outDir: tmpOut, sourceDir: tmpSource, clean: true }),
+      /Skill version mismatch: SKILL\.md frontmatter version \(9\.9\.9\) does not match scripts\/xmemo-skill\.mjs SKILL_VERSION/
+    );
+  } finally {
+    await rm(tmpSource, { recursive: true, force: true });
+    await rm(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test('CLI pack verifier: enforces strict npm whitelist, Node >=22.22.0 engine, and zero scripts/ or sensitive files', async () => {
+  const report = await verifyCliPack({ repoRoot });
+  assert.equal(report.name, '@xmemo/client');
+  assert.equal(report.enginesNode, '>=22.22.0');
+  assert.ok(report.fileCount > 10);
+
+  for (const packedFile of report.files) {
+    assert.equal(isAllowedCliPackPath(packedFile), true, `Unexpected file in CLI tarball: ${packedFile}`);
+    assert.equal(packedFile.startsWith('scripts/'), false, 'scripts/ must never be packed in @xmemo/client');
+    assert.equal(packedFile.startsWith('test/'), false, 'test/ must never be packed in @xmemo/client');
+    assert.equal(packedFile.startsWith('skills/'), false, 'skills/ must never be packed in @xmemo/client');
+    assert.equal(packedFile.startsWith('.github/'), false, '.github/ must never be packed in @xmemo/client');
+  }
+
+  // Negative checks for whitelist and C3 sensitive segment detector
+  const baseValidFiles = [
+    'package.json',
+    'README.md',
+    'LICENSE',
+    'bin/memory-os.js',
+    'bin/mcp-stdio.js',
+    'src/cli.js',
+  ];
+
+  assert.throws(
+    () => validateCliPackManifest({ engines: { node: '>=20.0.0' } }, baseValidFiles),
+    /expected package\.json engines\.node === ">=22\.22\.0"/
+  );
+  assert.throws(
+    () => validateCliPackManifest({ engines: { node: '>=22.22.0' } }, [...baseValidFiles, 'scripts/check-js.mjs']),
+    /disallowed file\(s\) outside package whitelist: scripts\/check-js\.mjs/
+  );
+  assert.throws(
+    () => validateCliPackManifest({ engines: { node: '>=22.22.0' } }, [...baseValidFiles, 'src/secret-config.js']),
+    /sensitive-matching file\(s\) found in tarball: src\/secret-config\.js/
+  );
+  assert.equal(isSensitiveCliPackSegment('.env'), true);
+  assert.equal(isSensitiveCliPackSegment('.env.production'), true);
+  assert.equal(isSensitiveCliPackSegment('config.xmemo.bak'), true);
+  assert.equal(isSensitiveCliPackSegment('xmemo-client-0.4.194.tgz'), true);
+  assert.equal(isSensitiveCliPackSegment('memory-os.js'), false);
 });
 
 test('builder script: rejects C3 sensitive files and symlinks in source', async () => {

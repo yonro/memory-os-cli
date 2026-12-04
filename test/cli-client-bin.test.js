@@ -88,7 +88,11 @@ test('packed tarball exposes bin client and npm exec runs client commands', asyn
     XMEMO_KEY: '',
     MEMORY_OS_API_KEY: '',
     MEMORY_OS_MCP_TOKEN: '',
-    npm_config_cache: path.join(directory, 'npm-cache')
+    npm_config_cache: path.join(directory, 'npm-cache'),
+    npm_config_yes: 'true',
+    npm_config_audit: 'false',
+    npm_config_fund: 'false',
+    npm_config_update_notifier: 'false'
   };
 
   // 1. Pack the package into the temp directory
@@ -121,8 +125,8 @@ test('packed tarball exposes bin client and npm exec runs client commands', asyn
   // 3. Subprocess test running `client --version` via npm exec --package <tgz>
   const versionRun = await child(
     process.execPath,
-    [npmCli, 'exec', '--offline', '--package', tgzPath, '--', 'client', '--version'],
-    { cwd: directory, env: cleanEnv }
+    [npmCli, 'exec', '--yes', '--offline', '--package', tgzPath, '--', 'client', '--version'],
+    { cwd: directory, env: cleanEnv, timeout: 60000 }
   );
   assert.equal(versionRun.code, 0, versionRun.stderr);
   assert.equal(versionRun.stdout.trim(), expectedVersion);
@@ -130,7 +134,7 @@ test('packed tarball exposes bin client and npm exec runs client commands', asyn
   // 4. Subprocess test running `client mcp serve` via npm exec --package <tgz>
   const mcpProc = spawn(
     process.execPath,
-    [npmCli, 'exec', '--offline', '--package', tgzPath, '--', 'client', 'mcp', 'serve'],
+    [npmCli, 'exec', '--yes', '--offline', '--package', tgzPath, '--', 'client', 'mcp', 'serve'],
     {
       cwd: directory,
       env: cleanEnv,

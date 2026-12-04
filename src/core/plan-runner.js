@@ -1,6 +1,6 @@
 import { hasFlag } from './args.js';
 import { UsageError } from './errors.js';
-import { readLineFromStdin, writeLine } from './io.js';
+import { defaultIo, readLineFromStdin, writeLine } from './io.js';
 
 export class Plan {
   constructor(titleOrOptions = 'Execution Plan') {

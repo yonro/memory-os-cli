@@ -23,6 +23,20 @@ export async function extractSkillVersion(skillScriptPath) {
   return match[1];
 }
 
+export async function extractSkillMdVersion(skillMdPath) {
+  const content = await fs.readFile(skillMdPath, 'utf8');
+  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fmMatch?.[1]) {
+    throw new Error(`YAML frontmatter was not found in: ${skillMdPath}`);
+  }
+  const versionMatch = fmMatch[1].match(/^version:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s#\r\n]+))\s*$/m);
+  const version = versionMatch?.[1] ?? versionMatch?.[2] ?? versionMatch?.[3];
+  if (!version) {
+    throw new Error(`Frontmatter version was not found in: ${skillMdPath}`);
+  }
+  return version;
+}
+
 export async function collectSourceFiles(sourceDir, currentSubdir = '') {
   const dirPath = currentSubdir ? path.join(sourceDir, currentSubdir) : sourceDir;
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
@@ -62,6 +76,7 @@ export async function collectSourceFiles(sourceDir, currentSubdir = '') {
 
 export async function buildSkillNpmPackage({
   outDir,
+  clean = false,
   repoRoot = DEFAULT_REPO_ROOT,
   sourceDir = path.join(repoRoot, 'skills', 'xmemo'),
   installerSource = path.join(repoRoot, 'packages', 'skill-installer', 'install.mjs'),
@@ -72,10 +87,37 @@ export async function buildSkillNpmPackage({
   }
 
   const resolvedOutDir = path.resolve(process.cwd(), outDir);
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedSourceDir = path.resolve(sourceDir);
 
-  // 1. Refuse non-empty destination directory
+  // 1. Handle clean rebuild or refuse non-empty destination directory
   const outStat = await fs.stat(resolvedOutDir).catch(() => null);
-  if (outStat) {
+  if (clean) {
+    const parsedRoot = path.parse(resolvedOutDir).root;
+    if (resolvedOutDir === parsedRoot) {
+      throw new Error(`Refusing to clean filesystem root: ${resolvedOutDir}`);
+    }
+    if (
+      resolvedOutDir === resolvedRepoRoot ||
+      resolvedRepoRoot.startsWith(resolvedOutDir + path.sep)
+    ) {
+      throw new Error(`Refusing to clean repository root or ancestor directory: ${resolvedOutDir}`);
+    }
+    if (
+      resolvedOutDir === resolvedSourceDir ||
+      resolvedSourceDir.startsWith(resolvedOutDir + path.sep) ||
+      resolvedOutDir.startsWith(resolvedSourceDir + path.sep)
+    ) {
+      throw new Error(`Refusing to clean skill source directory: ${resolvedOutDir}`);
+    }
+    if (outStat) {
+      if (!outStat.isDirectory()) {
+        throw new Error(`Output path is not a directory: ${resolvedOutDir}`);
+      }
+      await fs.rm(resolvedOutDir, { recursive: true, force: true });
+    }
+    await fs.mkdir(resolvedOutDir, { recursive: true });
+  } else if (outStat) {
     if (!outStat.isDirectory()) {
       throw new Error(`Output path is not a directory: ${resolvedOutDir}`);
     }
@@ -87,7 +129,7 @@ export async function buildSkillNpmPackage({
     await fs.mkdir(resolvedOutDir, { recursive: true });
   }
 
-  // 2. Validate skill source and extract version
+  // 2. Validate skill source and verify version synchronization
   const skillScriptPath = path.join(sourceDir, 'scripts', 'xmemo-skill.mjs');
   const skillMdPath = path.join(sourceDir, 'SKILL.md');
   const [skillScriptStat, skillMdStat] = await Promise.all([
@@ -99,6 +141,12 @@ export async function buildSkillNpmPackage({
   }
 
   const skillVersion = await extractSkillVersion(skillScriptPath);
+  const skillMdVersion = await extractSkillMdVersion(skillMdPath);
+  if (skillMdVersion !== skillVersion) {
+    throw new Error(
+      `Skill version mismatch: SKILL.md frontmatter version (${skillMdVersion}) does not match scripts/xmemo-skill.mjs SKILL_VERSION (${skillVersion}).`
+    );
+  }
 
   // 3. Collect, validate (C3/symlinks), and stage files into <out>/skill/
   const relativeFiles = await collectSourceFiles(sourceDir);
@@ -198,7 +246,7 @@ MIT
       'LICENSE',
     ],
     engines: {
-      node: '>=20.0.0',
+      node: '>=22.22.0',
     },
     repository: {
       type: 'git',
@@ -222,17 +270,23 @@ MIT
   };
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   let outDir = null;
+  let clean = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/build-skill-npm-package.mjs --out <directory>');
+      console.log('Usage: node scripts/build-skill-npm-package.mjs --out <directory> [--clean]');
       console.log('');
       console.log('Options:');
-      console.log('  --out <directory>   Output directory for the npm package (must be empty or not exist)');
+      console.log('  --out <directory>   Output directory for the npm package (must be empty or not exist unless --clean)');
+      console.log('  --clean             Remove existing output directory before building');
       console.log('  --help, -h          Show this help message');
       process.exit(0);
+    }
+    if (arg === '--clean') {
+      clean = true;
+      continue;
     }
     if (arg === '--out') {
       outDir = argv[i + 1];
@@ -248,7 +302,7 @@ function parseCliArgs(argv) {
   if (!outDir) {
     throw new Error('Missing required option: --out <directory>');
   }
-  return { outDir };
+  return { outDir, clean };
 }
 
 function isDirectRun() {
@@ -266,8 +320,8 @@ function isDirectRun() {
 
 if (isDirectRun()) {
   try {
-    const { outDir } = parseCliArgs(process.argv.slice(2));
-    const result = await buildSkillNpmPackage({ outDir });
+    const { outDir, clean } = parseCliArgs(process.argv.slice(2));
+    const result = await buildSkillNpmPackage({ outDir, clean });
     console.log(`Successfully built ${result.package}@${result.version} in ${result.outDir} (${result.fileCount} skill files).`);
   } catch (err) {
     console.error(`Build failed: ${err.message || String(err)}`);

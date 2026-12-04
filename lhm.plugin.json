@@ -39,14 +39,14 @@
         {
           "name": "nodejs",
           "type": "runtime",
-          "requiredVersion": ">=20.0.0",
+          "requiredVersion": ">=22.22.0",
           "checkCommand": "node --version",
           "versionParsingRequired": true,
           "installInstructions": {
-            "macos": "brew install node@20",
+            "macos": "brew install node@22",
             "linux_debian": "sudo apt install nodejs npm",
-            "windows": "Download Node.js 20 or newer from https://nodejs.org/en/download/",
-            "manual": "Install Node.js 20 or newer from https://nodejs.org/en/download/"
+            "windows": "Download Node.js 22 (>=22.22.0) or newer from https://nodejs.org/en/download/",
+            "manual": "Install Node.js 22 (>=22.22.0) or newer from https://nodejs.org/en/download/"
           }
         }
       ]

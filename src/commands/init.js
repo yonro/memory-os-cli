@@ -2,15 +2,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { hasFlag } from '../core/args.js';
+import { assertServiceOrigin } from '../api/client.js';
 import {
+  API_KEY_ENV_VAR,
   COMMAND_NAME,
   DEFAULT_PROXY_HOST,
   DEFAULT_PROXY_PORT,
-  PRODUCT_NAME
+  LEGACY_TOKEN_ENV_VAR,
+  PRODUCT_NAME,
+  TOKEN_ENV_VAR
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { writeLine } from '../core/io.js';
-import { readStoredCredential, formatAccount } from '../network/auth.js';
+import { readLineFromStdin, writeLine } from '../core/io.js';
+import { credentialsPath, readStoredCredential, formatAccount } from '../network/auth.js';
 import { loginCommand } from './auth.js';
 import {
   allClientIds,
@@ -31,9 +35,9 @@ import { PINNED_SKILL_VERSION } from '../core/pins.js';
 import { skillCommand } from './skill.js';
 import { getPlugin } from '../plugins/registry.js';
 import { pluginCommand } from './plugin.js';
-import { endpointUrl, normalizeBaseUrl } from '../network/http.js';
+import { endpointUrl } from '../network/http.js';
 import { baseUrlOption } from '../network/base-url.js';
-import { readTextIfExists } from '../core/runtime.js';
+import { atomicWriteFile, readTextIfExists } from '../core/runtime.js';
 
 export function parseClientOptions(args) {
   const clients = [];
@@ -58,23 +62,6 @@ export function parseClientOptions(args) {
     }
   }
   return clients;
-}
-
-async function* getLineIterator(stdin) {
-  if (!stdin) return;
-  let buffer = '';
-  for await (const chunk of stdin) {
-    buffer += chunk;
-    let newlineIndex;
-    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, newlineIndex);
-      buffer = buffer.slice(newlineIndex + 1);
-      yield line.replace(/\r$/, '');
-    }
-  }
-  if (buffer.length > 0) {
-    yield buffer.replace(/\r$/, '');
-  }
 }
 
 function createSubIo(io) {
@@ -129,7 +116,7 @@ export async function initCommand(args, io, options = {}) {
   const json = hasFlag(args, '--json');
   const yes = hasFlag(args, '--yes') || hasFlag(args, '-y');
   const clientFilters = parseClientOptions(args);
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
 
   for (const id of clientFilters) {
     const resolved = getClient(id);
@@ -138,11 +125,7 @@ export async function initCommand(args, io, options = {}) {
     }
   }
 
-  const lineIterator = getLineIterator(io.stdin);
-  const readLine = async () => {
-    const next = await lineIterator.next();
-    return next.done ? '' : (next.value ?? '');
-  };
+  const readLine = async () => await readLineFromStdin(io.stdin);
 
   if (!json) {
     writeLine(io.stdout, `=== ${PRODUCT_NAME} Guided Setup ===`);
@@ -156,7 +139,12 @@ export async function initCommand(args, io, options = {}) {
   // Step 1: Account
   // ----------------------------------------------------
   const storedCred = await readStoredCredential(io.env);
-  const hasEnvKey = Boolean(io.env?.XMEMO_KEY || io.env?.MEMORY_OS_MCP_TOKEN || io.env?.XMEMO_TOKEN);
+  const hasEnvKey = Boolean(
+    io.env?.[TOKEN_ENV_VAR]
+    || io.env?.[API_KEY_ENV_VAR]
+    || io.env?.[LEGACY_TOKEN_ENV_VAR]
+    || io.env?.XMEMO_TOKEN
+  );
   const hasCredential = Boolean(storedCred?.token || hasEnvKey);
   let accountSignedIn = hasCredential;
   let accountAction = 'skipped';
@@ -186,6 +174,7 @@ export async function initCommand(args, io, options = {}) {
     } else {
       let shouldSignIn = yes;
       if (!yes) {
+        writeLine(io.stdout, `  Note: Signing in stores an unencrypted user-scoped token at ${credentialsPath(io.env)}.`);
         writeLine(io.stdout, '  Sign in now? [y/N]');
         const answer = (await readLine()).trim().toLowerCase();
         shouldSignIn = answer === 'y' || answer === 'yes';
@@ -196,8 +185,8 @@ export async function initCommand(args, io, options = {}) {
           writeLine(io.stdout, '  Initiating sign in...');
         }
         try {
-          const { subIo, getStderr } = createSubIo(io);
-          const loginCode = await loginCommand(['--allow-plaintext'], subIo);
+          const loginIo = json ? createSubIo(io).subIo : io;
+          const loginCode = await loginCommand(['--base-url', baseUrl, '--allow-plaintext'], loginIo);
           if (loginCode === 0) {
             accountSignedIn = true;
             accountAction = 'completed';
@@ -447,7 +436,7 @@ export async function initCommand(args, io, options = {}) {
       if (acceptMcp) {
         if (exists && configPath) {
           const backupPath = `${path.resolve(configPath)}.xmemo.bak`;
-          await fs.writeFile(backupPath, existingConfig);
+          await atomicWriteFile(backupPath, existingConfig, { mode: 0o600 });
           mcpPlan.backupPath = backupPath;
           if (!json) {
             writeLine(io.stdout, `     Created backup at ${backupPath}`);

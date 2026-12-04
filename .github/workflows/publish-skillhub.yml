@@ -22,17 +22,19 @@ permissions:
 
 jobs:
   publish:
-    # Trigger only on successful Package XMemo Skill release assets for skill-v tags,
-    # or on manual workflow_dispatch.
+    # Trigger on successful Package XMemo Skill release assets (via release or manual workflow_dispatch)
+    # when head_branch starts with skill-v, or on direct manual workflow_dispatch.
     if: >-
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'release' &&
+       (github.event.workflow_run.event == 'release' || github.event.workflow_run.event == 'workflow_dispatch') &&
        startsWith(github.event.workflow_run.head_branch, 'skill-v')) ||
       github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.workflow_run.head_branch }}
+      RELEASE_TAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.event.workflow_run.head_branch }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
     steps:
       - name: Validate Release tag
@@ -50,9 +52,9 @@ jobs:
           echo "semver=$semver" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '22.22.0'
 
       - name: Install skillhub CLI safely
         shell: bash

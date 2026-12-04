@@ -220,4 +220,128 @@ test('skillhub frontmatter injection logic preserves original SKILL.md and adds 
   const updatedFmMatch = updatedContent.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   const updatedBody = updatedContent.slice(updatedFmMatch[0].length);
   assert.strictEqual(updatedBody, originalBody);
+});
+
+function findRunExpressionViolations(yamlContent, fileName = 'workflow.yml') {
+  const lines = yamlContent.split(/\r?\n/);
+  const violations = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const match = line.match(/^(\s*)(-\s+)?run:(?:\s*(.*))?$/);
+    if (!match) continue;
+
+    const leadingSpaces = match[1].length;
+    const propIndent = match[2] ? leadingSpaces + match[2].length : leadingSpaces;
+    const rest = (match[3] ?? '').trim();
+    const isBlockScalar = /^[|>][-+]?(?:\d+)?(?:\s+#.*)?$/.test(rest);
+
+    if (!isBlockScalar && rest.includes('${{')) {
+      violations.push({ file: fileName, line: i + 1, snippet: line.trim() });
+    }
+
+    if (isBlockScalar || rest === '') {
+      let j = i + 1;
+      while (j < lines.length) {
+        const subLine = lines[j];
+        if (subLine.trim() === '') {
+          if (!isBlockScalar) break;
+          j += 1;
+          continue;
+        }
+        const subIndent = subLine.match(/^(\s*)/)[1].length;
+        if (subIndent <= propIndent) {
+          break;
+        }
+        if (subLine.includes('${{')) {
+          violations.push({ file: fileName, line: j + 1, snippet: subLine.trim() });
+        }
+        j += 1;
+      }
+      i = j - 1;
+    }
+  }
+
+  return violations;
+}
+
+test('workflow hardening: ZERO GitHub workflows interpolate ${{ ... }} inside run: blocks', async () => {
+  // Self-test the detector on synthetic vulnerable snippets first
+  const vulnerableSample = [
+    'jobs:',
+    '  build:',
+    '    steps:',
+    '      - run: echo "${{ inputs.ref }}"',
+    '      - name: Multi',
+    '        run: |',
+    '          set -e',
+    '          TAG="${{ github.ref_name }}"',
+    '        env:',
+    '          SAFE_ENV: ${{ github.ref_name }}',
+  ].join('\n');
+  const sampleHits = findRunExpressionViolations(vulnerableSample, 'sample.yml');
+  assert.equal(sampleHits.length, 2, 'Detector must catch both inline and block run: interpolations without flagging env:');
+
+  const workflowsDir = path.join(repoRoot, '.github/workflows');
+  const files = (await readdir(workflowsDir)).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml')).sort();
+  assert.ok(files.length >= 7, 'Expected all repository workflows to be scanned');
+
+  const allViolations = [];
+  for (const file of files) {
+    const content = await readFile(path.join(workflowsDir, file), 'utf8');
+    allViolations.push(...findRunExpressionViolations(content, file));
+  }
+
+  assert.deepEqual(
+    allViolations,
+    [],
+    `Found forbidden \${{ ... }} expression interpolation inside workflow run: blocks: ${JSON.stringify(allViolations, null, 2)}`
+  );
+});
+
+test('workflow hardening: least-privilege top-level permissions, persist-credentials: false, and supply-chain gates', async () => {
+  const workflowsDir = path.join(repoRoot, '.github/workflows');
+  const files = (await readdir(workflowsDir)).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml')).sort();
+
+  for (const file of files) {
+    const content = await readFile(path.join(workflowsDir, file), 'utf8');
+
+    // Top-level permissions must be read-only (write scopes belong only at job level)
+    const topSection = content.split(/^jobs:\r?$/m)[0];
+    assert.match(topSection, /^permissions:\r?\n  contents:\s*read\r?$/m, `${file} must declare top-level permissions: contents: read`);
+    assert.doesNotMatch(topSection, /contents:\s*write/, `${file} must not grant top-level contents: write`);
+    assert.doesNotMatch(topSection, /id-token:\s*write/, `${file} must not grant top-level id-token: write`);
+
+    // Every actions/checkout step must disable credential persistence
+    const checkoutBlocks = content.split(/uses:\s*actions\/checkout@v\d+/).slice(1);
+    for (const block of checkoutBlocks) {
+      const stepHead = block.split(/^\s*-\s+(?:name|uses|run):/m)[0];
+      assert.match(
+        stepHead,
+        /persist-credentials:\s*false/,
+        `Every actions/checkout step in ${file} must set persist-credentials: false`
+      );
+    }
+  }
+
+  // Skill release workflow: verify job gates package, and CLAWHUB_TOKEN is not passed on curl argv
+  const skillRelease = await readFile(workflowPath, 'utf8');
+  assert.match(skillRelease, /^  verify:\r?$/m);
+  assert.match(skillRelease, /^  package:\r?\n(?:\s+#.*\r?\n)*\s+needs:\s*verify\r?$/m);
+  assert.doesNotMatch(skillRelease, /-H\s+"Authorization:\s*Bearer\s*\$CLAWHUB_TOKEN"/);
+  assert.match(skillRelease, /--config <\(printf 'header = "Authorization: Bearer %s"\\n' "\$CLAWHUB_TOKEN"\)/);
+
+  // MCP Registry workflow: environment gate and SHA-256 digest verification before tar extraction
+  const mcpWorkflow = await readFile(path.join(workflowsDir, 'publish-mcp-registry.yml'), 'utf8');
+  assert.match(mcpWorkflow, /environment:\s*mcp-registry/);
+  assert.match(mcpWorkflow, /gh api repos\/modelcontextprotocol\/registry\/releases\/latest/);
+  assert.match(mcpWorkflow, /sha256sum "\$archive_path"/);
+  assert.doesNotMatch(mcpWorkflow, /\|\s*tar\s+xz/);
+
+  // SkillHub workflow: triggers on both release and manual workflow_dispatch runs of Package XMemo Skill release assets
+  const skillhubWorkflow = await readFile(path.join(workflowsDir, 'publish-skillhub.yml'), 'utf8');
+  assert.match(
+    skillhubWorkflow,
+    /github\.event\.workflow_run\.event == 'release' \|\| github\.event\.workflow_run\.event == 'workflow_dispatch'/
+  );
 });

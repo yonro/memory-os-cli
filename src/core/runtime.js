@@ -1,37 +1,170 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import {
+  API_KEY_ENV_VAR,
+  LEGACY_TOKEN_ENV_VAR,
+  TOKEN_ENV_VAR
+} from './constants.js';
 import { UsageError } from './errors.js';
 import { writeLine } from './io.js';
 
-export function npmExecutable() {
-  return os.platform() === 'win32' ? 'npm.cmd' : 'npm';
+export const SECRET_ENV_VARS = Object.freeze([
+  TOKEN_ENV_VAR,
+  API_KEY_ENV_VAR,
+  LEGACY_TOKEN_ENV_VAR,
+  'XMEMO_TOKEN',
+  'XMEMO_API_KEY'
+]);
+
+export function sanitizeSubprocessEnv(env = process.env) {
+  const sanitized = { ...(env ?? {}) };
+  for (const key of Object.keys(sanitized)) {
+    const upper = key.toUpperCase();
+    if (SECRET_ENV_VARS.some((secret) => secret.toUpperCase() === upper)) {
+      delete sanitized[key];
+    }
+  }
+  return sanitized;
 }
 
-export async function runProcess(command, args, io, { stream = true } = {}) {
-  const spawnFn = io.spawn ?? spawn;
+export function sanitizeTerminalText(value, maxLength = 400) {
+  const cleaned = String(value ?? '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u001f\u007f-\u009f]/gu, ' ')
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return maxLength > 0 ? cleaned.slice(0, maxLength) : cleaned;
+}
+
+export function npmExecutable(platform = os.platform()) {
+  return platform === 'win32' ? 'npm.cmd' : 'npm';
+}
+
+export function resolveWindowsCommand(command, args, env = process.env) {
+  if (/[\r\n\0]/.test(command) || args.some((arg) => /[\r\n\0]/.test(String(arg)))) {
+    throw new UsageError('Subprocess arguments must not contain control characters or newlines.');
+  }
+
+  const lowerCmd = path.basename(command).toLowerCase();
+  if (lowerCmd === 'npm' || lowerCmd === 'npm.cmd') {
+    const nodeDir = path.dirname(process.execPath);
+    const candidates = [
+      env?.npm_execpath,
+      path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      path.join(nodeDir, '..', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      env?.APPDATA ? path.join(env.APPDATA, 'npm', 'node_modules', 'npm', 'bin', 'npm-cli.js') : null,
+      env?.ProgramFiles ? path.join(env.ProgramFiles, 'nodejs', 'node_modules', 'npm', 'bin', 'npm-cli.js') : null
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return { command: process.execPath, args: [candidate, ...args], options: { shell: false } };
+      }
+    }
+  }
+
+  const pathVar = env?.Path ?? env?.PATH ?? process.env.Path ?? process.env.PATH ?? '';
+  const pathDirs = pathVar.split(path.delimiter).filter(Boolean);
+  const hasExt = Boolean(path.extname(command));
+  const hasSep = command.includes('\\') || command.includes('/');
+
+  const probeFile = (base) => {
+    if (hasExt) {
+      return existsSync(base) ? base : null;
+    }
+    for (const ext of ['.exe', '.com', '.cmd', '.bat']) {
+      if (existsSync(`${base}${ext}`)) {
+        return `${base}${ext}`;
+      }
+    }
+    return existsSync(base) ? base : null;
+  };
+
+  let resolved = null;
+  if (hasSep || path.isAbsolute(command)) {
+    resolved = probeFile(command);
+  } else {
+    for (const dir of pathDirs) {
+      const hit = probeFile(path.join(dir, command));
+      if (hit) {
+        resolved = hit;
+        break;
+      }
+    }
+  }
+
+  const target = resolved ?? command;
+  const ext = path.extname(target).toLowerCase();
+  if (ext === '.cmd' || ext === '.bat') {
+    const quoteCmdArg = (val) => {
+      const s = String(val);
+      if (s.length > 0 && !/[\s"&|<>^()%!]/.test(s)) return s;
+      const escaped = s
+        .replace(/(\\*)"/g, '$1$1\\"')
+        .replace(/(\\+)$/, '$1$1')
+        .replace(/%/g, '%%');
+      return `"${escaped}"`;
+    };
+    const comspec = env?.ComSpec || process.env.ComSpec || 'cmd.exe';
+    const cmdLine = `"${quoteCmdArg(target)} ${args.map(quoteCmdArg).join(' ')}"`;
+    return {
+      command: comspec,
+      args: ['/d', '/s', '/c', cmdLine],
+      options: { shell: false, windowsVerbatimArguments: true }
+    };
+  }
+
+  return { command: target, args, options: { shell: false } };
+}
+
+export async function spawnSafeProcess(command, args, io = {}, { stream = false, cwd, env, allowSecretEnv = false } = {}) {
+  const customSpawn = io?.spawn && io.spawn !== spawn ? io.spawn : null;
+  const baseEnv = env ?? io?.env ?? process.env;
+  const childEnv = allowSecretEnv ? { ...baseEnv } : sanitizeSubprocessEnv(baseEnv);
+  const childCwd = cwd ?? io?.cwd ?? process.cwd();
+
+  let execCommand = command;
+  let execArgs = args;
+  let extraOptions = { shell: false };
+
+  if (!customSpawn && os.platform() === 'win32') {
+    const resolved = resolveWindowsCommand(command, args, childEnv);
+    execCommand = resolved.command;
+    execArgs = resolved.args;
+    extraOptions = resolved.options;
+  }
+
+  const spawnFn = customSpawn ?? spawn;
   return await new Promise((resolve, reject) => {
-    const child = spawnFn(command, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      shell: os.platform() === 'win32'
-    });
+    let child;
+    try {
+      child = spawnFn(execCommand, execArgs, {
+        cwd: childCwd,
+        env: childEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...extraOptions
+      });
+    } catch (error) {
+      return reject(error);
+    }
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (chunk) => {
       const text = String(chunk);
       stdout += text;
       if (stream) {
-        io.stdout.write(text);
+        io?.stdout?.write?.(text);
       }
     });
     child.stderr?.on('data', (chunk) => {
       const text = String(chunk);
       stderr += text;
       if (stream) {
-        io.stderr.write(text);
+        io?.stderr?.write?.(text);
       }
     });
     child.on('error', reject);
@@ -39,6 +172,42 @@ export async function runProcess(command, args, io, { stream = true } = {}) {
       resolve({ code: code ?? 0, stdout, stderr });
     });
   });
+}
+
+export async function runProcess(command, args, io, { stream = true, cwd, env, allowSecretEnv = false } = {}) {
+  return await spawnSafeProcess(command, args, io, { stream, cwd, env, allowSecretEnv });
+}
+
+export async function atomicWriteFile(filePath, content, { mode = 0o600, rejectSymlink = true, preserveExistingMode = false } = {}) {
+  const resolved = path.resolve(filePath);
+  const parentDir = path.dirname(resolved);
+  await fs.mkdir(parentDir, { recursive: true, mode: 0o700 });
+
+  let targetMode = mode;
+  try {
+    const existingStat = await fs.lstat(resolved);
+    if (existingStat.isSymbolicLink() && rejectSymlink) {
+      throw new UsageError(`Refusing to overwrite symbolic link: ${filePath}`);
+    }
+    if (preserveExistingMode && typeof existingStat.mode === 'number') {
+      targetMode = existingStat.mode & 0o777;
+    }
+  } catch (error) {
+    if (error instanceof UsageError) throw error;
+    if (error?.code !== 'ENOENT') throw error;
+  }
+
+  const tmpName = `.${path.basename(resolved)}.xmemo-tmp-${process.pid}-${crypto.randomUUID()}`;
+  const tmpPath = path.join(parentDir, tmpName);
+  try {
+    await fs.writeFile(tmpPath, content, { encoding: 'utf8', mode: targetMode, flag: 'wx' });
+    await bestEffortChmod(tmpPath, targetMode);
+    await fs.rename(tmpPath, resolved);
+    await bestEffortChmod(resolved, targetMode);
+  } catch (error) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function waitForShutdown(server, io) {
@@ -81,12 +250,18 @@ export async function closeServer(server) {
   });
 }
 
-export async function readAll(stream) {
-  let content = '';
+export async function readAll(stream, maxBytes = 10 * 1024 * 1024) {
+  const chunks = [];
+  let totalBytes = 0;
   for await (const chunk of stream) {
-    content += chunk;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    totalBytes += buf.byteLength;
+    if (maxBytes > 0 && totalBytes > maxBytes) {
+      throw new UsageError(`Input stream exceeded maximum allowed size of ${maxBytes} bytes.`);
+    }
+    chunks.push(buf);
   }
-  return content;
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 export async function fileExists(filePath) {
@@ -111,7 +286,8 @@ export async function readTextIfExists(filePath) {
 
 export function parseJsonConfig(content, configPath) {
   try {
-    return JSON.parse(content);
+    const clean = content.charCodeAt(0) === 0xFEFF ? content.slice(1) : content;
+    return JSON.parse(clean, (key, val) => (key === '__proto__' ? undefined : val));
   } catch (error) {
     throw new UsageError(`Invalid JSON in ${configPath}: ${error.message}`);
   }
@@ -130,23 +306,49 @@ export function isPlainObject(value) {
 }
 
 export function escapeTomlString(value) {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return String(value ?? '').replace(/[\\"\u0000-\u001f\u007f]/g, (ch) => {
+    switch (ch) {
+      case '\\': return '\\\\';
+      case '"': return '\\"';
+      case '\b': return '\\b';
+      case '\t': return '\\t';
+      case '\n': return '\\n';
+      case '\f': return '\\f';
+      case '\r': return '\\r';
+      default: return `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
+  });
 }
 
 export function unescapeTomlString(value) {
-  return value.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  return String(value ?? '').replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|["\\btnfr])/g, (_, seq) => {
+    if (seq === '"') return '"';
+    if (seq === '\\') return '\\';
+    if (seq === 'b') return '\b';
+    if (seq === 't') return '\t';
+    if (seq === 'n') return '\n';
+    if (seq === 'f') return '\f';
+    if (seq === 'r') return '\r';
+    if (seq.startsWith('u') || seq.startsWith('U')) {
+      return String.fromCodePoint(Number.parseInt(seq.slice(1), 16));
+    }
+    return seq;
+  });
 }
 
 export function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return String(value ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function userHome(env = process.env) {
-  return env?.USERPROFILE || env?.HOME || os.homedir();
+export function userHome(env = process.env, platform = process.platform) {
+  if (platform === 'win32') {
+    return env?.USERPROFILE || env?.HOME || os.homedir();
+  }
+  return env?.HOME || env?.USERPROFILE || os.homedir();
 }
 
 export function isRepo(cwd, env = process.env, markerDir = null) {

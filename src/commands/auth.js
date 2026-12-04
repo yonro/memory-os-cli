@@ -27,7 +27,7 @@ import { fetchConnectionUsage, verifyTokenWithMcp } from '../network/http.js';
 import { assertServiceOrigin } from '../api/client.js';
 import { assertCredentialOrigin } from '../api/service-context.js';
 import { writeLine } from '../core/io.js';
-import { readAll } from '../core/runtime.js';
+import { readAll, sanitizeTerminalText } from '../core/runtime.js';
 import { createInterface } from 'node:readline/promises';
 
 export async function loginCommand(args, io) {
@@ -89,9 +89,9 @@ export async function loginCommand(args, io) {
     : Math.max(1000, start.expiresIn * 1000);
   if (!outputJson) {
     writeLine(io.stdout, `${PRODUCT_NAME} device login`);
-    writeLine(io.stdout, `Open: ${start.verificationUriComplete ?? start.verificationUri}`);
+    writeLine(io.stdout, `Open: ${sanitizeTerminalText(start.verificationUriComplete ?? start.verificationUri, 2000)}`);
     if (start.userCode) {
-      writeLine(io.stdout, `Code: ${start.userCode}`);
+      writeLine(io.stdout, `Code: ${sanitizeTerminalText(start.userCode, 128)}`);
     }
     writeLine(io.stdout, 'Waiting for authorization...');
   }
@@ -117,7 +117,7 @@ export async function loginCommand(args, io) {
   } else {
     writeLine(io.stdout, `${PRODUCT_NAME} login complete.`);
     if (token.account) {
-      writeLine(io.stdout, `Signed in as: ${formatAccount(token.account)}`);
+      writeLine(io.stdout, `Signed in as: ${sanitizeTerminalText(formatAccount(token.account), 256)}`);
     }
     writeLine(io.stdout, `Credential stored in the approved user file: ${result.credentialPath}`);
     writeLine(io.stdout, 'Storage: unencrypted; token value was not printed.');
@@ -254,9 +254,13 @@ export async function tokenCommand(args, io) {
     const token = (await readAll(io.stdin)).trim();
     validateToken(token);
     const result = await storeTokenValue(token, { source: 'token-set', baseUrl }, io.env, { allowPlaintext: true });
-    writeLine(io.stdout, `Credential stored in the approved user file: ${result.credentialPath}`);
-    writeLine(io.stdout, 'Storage: unencrypted; file access is restricted to the current OS user where supported.');
-    writeLine(io.stdout, 'Token value was not printed. Do not commit this file.');
+    if (hasFlag(args, '--json')) {
+      writeLine(io.stdout, JSON.stringify(result, null, 2));
+    } else {
+      writeLine(io.stdout, `Credential stored in the approved user file: ${result.credentialPath}`);
+      writeLine(io.stdout, 'Storage: unencrypted; file access is restricted to the current OS user where supported.');
+      writeLine(io.stdout, 'Token value was not printed. Do not commit this file.');
+    }
     return 0;
   }
 
@@ -385,12 +389,12 @@ function assertCredentialVerificationOrigin(credential, baseUrl, options = {}) {
 
 function writeCredentialStatus(report, io, { mode }) {
   const loginCmd = mode === 'account' ? `${COMMAND_NAME} account login` : `${COMMAND_NAME} login`;
-  if (mode === 'auth') {
-    writeLine(io.stdout, `${PRODUCT_NAME} auth status`);
+  if (mode === 'auth' || mode === 'account') {
+    writeLine(io.stdout, `${PRODUCT_NAME} ${mode} status`);
     writeLine(io.stdout, `Logged in: ${report.loggedIn ? 'yes' : 'no'}`);
     writeLine(io.stdout, `Credential source: ${report.tokenSource}`);
     if (report.account) {
-      writeLine(io.stdout, `Account: ${formatAccount(report.account)}`);
+      writeLine(io.stdout, `Account: ${sanitizeTerminalText(formatAccount(report.account), 256)}`);
     }
     writeLine(io.stdout, report.loggedIn ? 'Credential is ready; token value remains hidden.' : `Run \`${loginCmd}\` to sign in.`);
     return;
