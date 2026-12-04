@@ -212,3 +212,17 @@ export function defaultMuseCodeConfigPath(env) {
   const home = env.HOME || env.USERPROFILE || os.homedir();
   return path.join(home, '.config', 'muse', 'settings.json');
 }
+
+export function defaultVscodeConfigPath(env) {
+  if (process.platform === 'win32' && env?.APPDATA) {
+    return path.join(env.APPDATA, 'Code', 'User', 'mcp.json');
+  }
+  const home = env?.USERPROFILE || env?.HOME || os.homedir();
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json');
+  }
+  if (env?.XDG_CONFIG_HOME) {
+    return path.join(env.XDG_CONFIG_HOME, 'Code', 'User', 'mcp.json');
+  }
+  return path.join(home, '.config', 'Code', 'User', 'mcp.json');
+}

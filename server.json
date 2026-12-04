@@ -8,7 +8,7 @@
     "url": "https://github.com/yonro/memory-os-cli",
     "source": "github"
   },
-  "version": "0.4.497",
+  "version": "0.4.500",
   "remotes": [
     {
       "type": "streamable-http",
@@ -76,6 +76,30 @@
         {
           "name": "XMEMO_URL",
           "description": "Optional XMemo service base URL. Defaults to https://xmemo.dev.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "XMEMO_AGENT_ID",
+          "description": "Optional stable agent family identifier forwarded as X-Memory-OS-Agent-ID.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "XMEMO_AGENT_INSTANCE_ID",
+          "description": "Optional non-secret local agent installation identifier forwarded as X-Memory-OS-Agent-Instance-ID.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "XMEMO_DEVICE_ID",
+          "description": "Optional non-secret local device identifier forwarded as X-Memory-OS-Device-ID.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "XMEMO_DEVICE_LABEL",
+          "description": "Optional human-readable device label forwarded as X-Memory-OS-Device-Label.",
           "isRequired": false,
           "isSecret": false
         }

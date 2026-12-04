@@ -12,7 +12,19 @@
 import fs from 'node:fs/promises';
 import { assertServiceOrigin } from '../api/client.js';
 import { assertCredentialOrigin } from '../api/service-context.js';
-import { CLI_VERSION, DEFAULT_SERVICE_URL, TOKEN_ENV_VAR } from '../core/constants.js';
+import {
+  AGENT_ID_ENV_VAR,
+  AGENT_ID_HEADER,
+  AGENT_INSTANCE_ENV_VAR,
+  AGENT_INSTANCE_HEADER,
+  CLI_VERSION,
+  DEFAULT_SERVICE_URL,
+  DEVICE_ID_ENV_VAR,
+  DEVICE_ID_HEADER,
+  DEVICE_LABEL_ENV_VAR,
+  DEVICE_LABEL_HEADER,
+  TOKEN_ENV_VAR
+} from '../core/constants.js';
 import { credentialsPath, readStoredCredential } from '../network/auth.js';
 import { endpointUrl } from '../network/http.js';
 import { isLoopbackHostname, isSurrogateToken, looksLikeOpenClawSentinel } from '../shared/origin-guard.js';
@@ -23,23 +35,27 @@ import { isLoopbackHostname, isSurrogateToken, looksLikeOpenClawSentinel } from 
 
 const STATIC_TOOL_DESCRIPTIONS = {
   get_mcp_identity: 'Check XMemo connection status and the connected account/agent.',
-  remember: 'Save a memory so it can be recalled in future conversations.',
+  remember: 'Save durable information so it can be recalled in future conversations; skip transient chat.',
   recall: 'Recall the most relevant saved memories before answering.',
   search_memory: 'Search authorized memories with lexical, semantic, path, and temporal filters. Requires memory:read and does not modify memories.',
-  read_memory: 'Read the full or paged content of an exact XMemo memory, section anchor, chunk ordinal, or historical version. Requires memory:read.',
+  read_memory: 'Read one exact authorized XMemo memory or Document in character windows, with revision-pinned pagination (<memory_id>@v<version>) and lifecycle metadata (location, path, bucket, scope, memory_type, expires_at, project). Requires memory:read.',
   recall_context: 'Read a multi-memory context pack. Requires memory:read and does not change content. Use when many memories need explicit budgets; use recall for lightweight answer or get_project_context for project snapshot. max_items/max_tokens bound rendered output.',
-  memory_stats: 'Show aggregate statistics for XMemo memories.',
+  memory_stats: 'Show aggregate statistics for XMemo memories across type, source, path, and optional time window.',
   memory_overview: 'Read an aggregated overview of authorized memories, breakdowns, and recent activity. Requires memory:read.',
   memory_activity: 'Read recent memory activity events within an optional time window. Requires memory:read.',
-  update_memory: 'Update the content or metadata of an existing memory.',
+  update_memory: 'Update the content, location, type, or metadata of an existing memory.',
   explain_memory: 'Explain why a memory exists or matched a query.',
-  restore_memory: 'Restore a previously deleted memory.',
+  restore_memory: 'Restore a previously soft-deleted memory.',
+  memory_relationships: 'Read explicit personal relationship links for one visible memory without automated inference. Requires memory:read.',
+  link_memories: 'Create a directed personal relationship link from one memory to another in the same space.',
+  update_memory_relationship: 'Update an explicit personal memory link edge_kind using optimistic expected_version.',
+  remove_memory_relationship: 'Remove one explicit personal link between memories using optimistic expected_version while keeping both memories intact.',
   add_expense: "Create one XMemo Ledger transaction and backing memory. Requires memory:write; it records a new transaction or reuses a semantic duplicate, and never deletes Ledger records. Use it for a purchase, income, refund, or transfer; use list_ledger_transactions or get_monthly_ledger_summary for reads. amount must be positive; transaction_type defaults to expense; blank transaction_date uses today's UTC date.",
   list_ledger_transactions: 'Show XMemo Ledger records.',
   get_monthly_ledger_summary: 'Summarize Ledger totals by month and currency.',
   ledger: 'Multi-action XMemo Ledger tool for listing, summarizing, recording, updating, and deleting authorized Ledger transactions.',
   open_ledger: 'Open the interactive XMemo Ledger workspace view filtered by period, category, currency, or search query.',
-  forget: 'Permanently delete a memory by target.',
+  forget: 'Delete one memory or TODO by target (recoverable soft delete by default; mode="hard" is permanent and requires explicit user confirmation).',
   create_memory_todo: 'Create a TODO/action item with an optional due time.',
   list_memory_todos: 'List open or completed TODO/action items.',
   complete_memory_todo: 'Mark a TODO/action item completed.',
@@ -52,7 +68,12 @@ const STATIC_TOOL_DESCRIPTIONS = {
   get_project_context: "Read one authorized project's bounded context pack: state, TODOs, decisions, timeline, recent memories, and optional durable recall. Requires memory:read; it does not mutate project memories, and access is audit-logged. Use an exact project_id for a whole-project snapshot; otherwise use recall_context. max_items/max_tokens bound the whole pack; recent_hours affects only timeline; durable_query requires include_durable_context.",
   get_project_summary: "Read a concise structured summary of one authorized project's goals, decisions, open items, and recent progress. Requires memory:read.",
   project: 'Multi-action XMemo Project tool for reading and managing authorized projects, decisions, resources, and conversation links.',
-  open_project_workspace: 'Open the interactive XMemo Project workspace view for a selected project and tab.'
+  open_project_workspace: 'Open the interactive XMemo Project workspace view for a selected project and tab.',
+  search_knowledge: 'Search authorized Knowledge Base content over published current revisions, or read one exact item/revision with bounded character pagination. Requires knowledge:read.',
+  save_cloud_skill: 'Save a reusable procedure, rule, or SOP as a versioned Cloud Skill via direct instructions or remote URL import.',
+  recall_cloud_skill: 'Recall reusable Cloud Skills across Level 0 query discovery, Level 1 root manifest, and Level 2 revision-pinned resource reads.',
+  dream_view: "Show the caller's Dream overview (pending candidates, saved results, recent runs, and goals) with card IDs accepted by dream_action.",
+  dream_action: 'Apply one user-confirmed Dream action (accept, reject, defer, accept_idea, confirm_principle, mute, unmute, exclude_scope, include_scope) with SHA-256 receipt.'
 };
 
 const STATIC_RECALL_TIME_SCHEMAS = {
@@ -95,9 +116,21 @@ const STATIC_RECALL_TIME_SCHEMAS = {
 
 const STATIC_TOOL_SCHEMAS = {
   remember: {
-    content: { type: 'string', description: 'Text body to save.' },
+    content: { type: 'string', description: 'Text body to save as a durable memory.' },
     path: { type: 'string', description: 'Category path, e.g. preferences, projects/xmemo.' },
-    create_project: { type: 'boolean', description: 'Automatically create the referenced project when saving under a new project path.' }
+    create_project: { type: 'boolean', default: false, description: 'Create a missing formal project from a valid Projects/<Name> path when explicitly requested.' },
+    bucket: { type: 'string', default: 'public', description: 'Target memory bucket or namespace.' },
+    scope: { type: 'string', default: '', description: 'Optional scope narrowing memory access; blank uses the token default.' },
+    team_id: { type: 'string', default: '', description: 'Optional team workspace identifier.' },
+    memory_type: { type: 'string', default: 'auto', description: 'Memory classification (auto, semantic, episodic, procedural, identity, working).' },
+    metadata_json: { type: 'string', default: '{}', description: 'Optional JSON object string with extra structured metadata.' },
+    dedupe: { type: 'boolean', default: true, description: 'Check for and merge likely duplicate memories before saving.' },
+    semantic_key: { type: 'string', default: '', description: 'Optional stable key for one evolving fact to upsert idempotently.' },
+    expires_at: { type: 'string', default: '', description: 'Optional ISO 8601 expiration timestamp; leave blank for durable non-expiring memory.' },
+    importance: { type: 'number', description: 'Optional importance score from 0.0 to 1.0.' },
+    confidence: { type: 'number', description: 'Optional confidence score from 0.0 to 1.0.' },
+    device_id: { type: 'string', default: '', description: 'Optional non-secret device identifier for attribution.' },
+    device_label: { type: 'string', default: '', description: 'Optional human-readable device label for attribution.' }
   },
   recall: {
     query: { type: 'string', description: 'Natural-language question or search text.' },
@@ -116,17 +149,17 @@ const STATIC_TOOL_SCHEMAS = {
     until: STATIC_RECALL_TIME_SCHEMAS.until
   },
   read_memory: {
-    memory_id: { type: 'string', description: 'Exact XMemo memory reference to read.' },
-    anchor: { type: 'string', description: 'Optional heading or section anchor within the memory.' },
-    limit: { type: 'integer', description: 'Maximum characters or section items to read.' },
-    offset: { type: 'integer', description: 'Zero-based character or item offset for paged reads.' },
-    ordinal: { type: 'integer', description: 'Optional zero-based section or chunk ordinal to read.' },
-    version: { type: 'integer', description: 'Optional historical version number of the memory.' }
+    memory_id: { type: 'string', description: "Exact XMemo memory reference, revision '<memory_id>@v<version>', or 'document:<id>'." },
+    anchor: { type: 'string', default: '', description: 'Optional Document heading path to start reading at when offset is 0.' },
+    limit: { type: 'integer', default: 4000, description: 'Maximum content characters in this page; defaults to 4000.' },
+    offset: { type: 'integer', default: 0, description: 'Zero-based character offset into content; pass revision on continuation pages.' },
+    ordinal: { type: 'integer', default: 1, description: 'One-based chunk ordinal carrying the anchor (1 = first).' },
+    version: { type: 'integer', description: 'Optional integer version pin equivalent to @v<version>.' }
   },
   recall_context: {
     query: { type: 'string', description: 'Natural-language query used to rank memories for the context pack.' },
     max_items: { type: 'integer', default: 8, description: 'Maximum memories rendered in the context pack.' },
-    max_tokens: { type: 'integer', default: 1500, description: 'Approximate token budget for the rendered context pack.' },
+    max_tokens: { type: 'integer', default: 8000, description: 'Approximate token budget for the rendered context pack.' },
     limit: { type: 'integer', default: 0, description: 'Candidate-result limit; 0 derives it from the item/token budgets.' },
     path_filter: { type: 'string', default: '%', description: 'Case-insensitive memory-path pattern; % matches all paths.' },
     bucket: { type: 'string', default: '%', description: 'Accessible bucket filter; % includes all accessible buckets.' },
@@ -138,6 +171,16 @@ const STATIC_TOOL_SCHEMAS = {
     agent_id: { type: 'string', default: '', description: 'Optional client-supplied agent label for memory attribution.' },
     agent_instance_id: { type: 'string', default: '', description: 'Optional stable, non-secret agent instance ID for per-client attribution.' },
     ...STATIC_RECALL_TIME_SCHEMAS
+  },
+  memory_stats: {
+    scope: { type: 'string', description: 'Optional authorized scope filter.' },
+    path_filter: { type: 'string', description: 'Optional case-insensitive path pattern filter.' },
+    memory_type: { type: 'string', description: 'Optional memory type filter.' },
+    since: STATIC_RECALL_TIME_SCHEMAS.since,
+    until: STATIC_RECALL_TIME_SCHEMAS.until,
+    group_by: { type: 'string', description: 'Optional comma-separated grouping dimensions.' },
+    top_n: { type: 'integer', description: 'Maximum breakdown groups to return.' },
+    output_json: { type: 'boolean', description: 'Return structured JSON statistics instead of formatted text.' }
   },
   memory_overview: {
     activity_type: { type: 'string', description: 'Optional activity type filter for overview counts.' },
@@ -159,7 +202,16 @@ const STATIC_TOOL_SCHEMAS = {
     memory_id: { type: 'string', description: 'Exact XMemo memory reference.' },
     content: { type: 'string', description: 'Replacement memory content.' },
     path: { type: 'string', description: 'Replacement memory path.' },
-    memory_type: { type: 'string', description: 'Optional replacement memory type classification.' }
+    memory_type: { type: 'string', description: 'Optional replacement memory type classification.' },
+    bucket: { type: 'string', description: 'Optional replacement memory bucket.' },
+    scope: { type: 'string', description: 'Optional replacement memory scope.' },
+    team_id: { type: 'string', description: 'Optional team workspace identifier.' },
+    metadata_json: { type: 'string', description: 'Optional JSON object string of metadata fields.' },
+    merge_metadata: { type: 'boolean', description: 'Merge metadata_json into existing metadata instead of replacing.' },
+    semantic_key: { type: 'string', description: 'Optional semantic key assigned to the updated memory.' },
+    expires_at: { type: 'string', description: 'Optional ISO 8601 expiration timestamp.' },
+    importance: { type: 'number', description: 'Optional updated importance score from 0.0 to 1.0.' },
+    confidence: { type: 'number', description: 'Optional updated confidence score from 0.0 to 1.0.' }
   },
   explain_memory: {
     memory_id: { type: 'string', description: 'Exact XMemo memory reference.' },
@@ -168,6 +220,27 @@ const STATIC_TOOL_SCHEMAS = {
   restore_memory: {
     memory_id: { type: 'string', description: 'Exact XMemo memory reference.' },
     reason: { type: 'string', description: 'Optional restore reason.' }
+  },
+  memory_relationships: {
+    memory_id: { type: 'string', description: 'Logical memory_id whose explicit personal relationship links should be read.' },
+    limit: { type: 'integer', description: 'Maximum relationship links to return (1-100).' },
+    cursor: { type: 'string', description: 'Opaque pagination cursor from a previous relationships response.' }
+  },
+  link_memories: {
+    from_memory_id: { type: 'string', description: 'Source personal memory_id for the directed link.' },
+    to_memory_id: { type: 'string', description: 'Target personal memory_id in the same space.' },
+    edge_kind: { type: 'string', description: 'Semantic relationship kind describing how from_memory_id relates to to_memory_id.' }
+  },
+  update_memory_relationship: {
+    memory_id: { type: 'string', description: 'Personal memory_id owning the relationship link.' },
+    relationship_id: { type: 'string', description: 'Exact relationship link ID returned by memory_relationships.' },
+    edge_kind: { type: 'string', description: 'Replacement semantic relationship kind.' },
+    expected_version: { type: 'integer', description: 'Optimistic concurrency version read from memory_relationships.' }
+  },
+  remove_memory_relationship: {
+    memory_id: { type: 'string', description: 'Personal memory_id participating in the relationship link.' },
+    relationship_id: { type: 'string', description: 'Exact relationship link ID returned by memory_relationships.' },
+    expected_version: { type: 'integer', description: 'Optimistic concurrency version read from memory_relationships.' }
   },
   add_expense: {
     item: { type: 'string', description: 'Purchased item, income source, refund, or transfer label.' },
@@ -234,8 +307,13 @@ const STATIC_TOOL_SCHEMAS = {
     view: { type: 'string', description: 'Optional initial Ledger tab or visualization mode.' }
   },
   forget: {
-    target: { type: 'string', description: 'The memory to forget: current or an exact memory ID.' },
-    reason: { type: 'string', description: 'Optional deletion reason.' }
+    target: { type: 'string', description: 'Memory or TODO selector: current, latest, or an exact ID.' },
+    memory_id: { type: 'string', description: 'Exact XMemo memory reference to delete.' },
+    mode: { type: 'string', default: 'soft', description: "Deletion mode: 'soft' (recoverable via restore_memory) or 'hard' (permanent)." },
+    reason: { type: 'string', description: 'Optional deletion reason recorded in audit history.' },
+    query_hint: { type: 'string', description: 'Optional search hint used to disambiguate target resolution.' },
+    replacement_content: { type: 'string', description: 'Optional replacement content when redacting or superseding.' },
+    metadata_json: { type: 'string', description: 'Optional JSON object string with deletion metadata.' }
   },
   create_memory_todo: {
     content: { type: 'string', description: 'Text body of the TODO item.' },
@@ -363,6 +441,48 @@ const STATIC_TOOL_SCHEMAS = {
     project: { type: 'string', description: 'Optional project slug or name selector.' },
     project_id: { type: 'string', description: 'Optional exact authorized project ID.' },
     source_mode: { type: 'string', description: 'Optional source filter mode for the workspace.' }
+  },
+  search_knowledge: {
+    query: { type: 'string', default: '', description: 'Natural-language query for ranked search over published Knowledge revisions.' },
+    knowledge_base_id: { type: 'string', default: '', description: 'Optional exact Knowledge Base ID filter.' },
+    knowledge_item_id: { type: 'string', default: '', description: 'Exact authorized Knowledge item ID for addressed read.' },
+    knowledge_revision_id: { type: 'string', default: '', description: 'Optional exact immutable revision ID when reading knowledge_item_id.' },
+    offset: { type: 'integer', default: 0, description: 'Zero-based character offset for addressed content.' },
+    limit_chars: { type: 'integer', default: 4000, description: 'Addressed-read character window from 1 to 10000.' },
+    max_results: { type: 'integer', default: 10, description: 'Maximum ranked search results from 1 to 50.' },
+    mode: { type: 'string', default: 'hybrid', description: 'Query scoring mode: hybrid, lexical, semantic, or rrf.' },
+    alpha: { type: 'number', default: 0.5, description: 'Hybrid lexical weight clamped to 0.0 through 1.0.' }
+  },
+  save_cloud_skill: {
+    name: { type: 'string', default: '', description: 'Human-readable Cloud Skill name for direct creation.' },
+    instructions: { type: 'string', default: '', description: 'Root procedural markdown instructions (up to 64 KiB UTF-8).' },
+    slug: { type: 'string', default: '', description: 'Optional lowercase skill slug (1-64 alphanumeric or hyphen characters).' },
+    description: { type: 'string', default: '', description: 'Optional discovery summary returned by Level 0 query search.' },
+    publish: { type: 'boolean', default: true, description: 'Publish intent (personal publishes directly; team creates proposed revision).' },
+    components_json: { type: 'string', default: '[]', description: 'Optional JSON array string of typed sub-components.' },
+    url: { type: 'string', default: '', description: 'Optional remote import source (ClawHub slug/URL, GitHub URL, or HTTPS zip/markdown).' }
+  },
+  recall_cloud_skill: {
+    query: { type: 'string', description: 'Task query for Level 0 Cloud Skill discovery.' },
+    skill_id: { type: 'string', description: 'Exact Cloud Skill ID for Level 1 root recall.' },
+    slug: { type: 'string', description: 'Exact Cloud Skill slug for Level 1 root or Level 2 resource recall.' },
+    revision_id: { type: 'string', description: 'Immutable revision ID required when reading a Level 2 component resource.' },
+    resource: { type: 'string', description: 'Declared component logical path to read at Level 2.' }
+  },
+  dream_view: {
+    tab: { type: 'string', default: 'overview', description: 'Dream section to inspect: overview, pending, saved, runs, goals, or all.' },
+    kind: { type: 'string', description: 'Optional outcome kind filter (memory, pattern, preference, idea, principle).' },
+    limit: { type: 'integer', default: 20, description: 'Maximum items per Dream section.' },
+    scope: { type: 'string', default: 'personal', description: 'Target space: personal or project:<project_key>.' },
+    project_key: { type: 'string', description: 'Optional project key to inspect that project Dream space.' }
+  },
+  dream_action: {
+    action: { type: 'string', description: 'Explicitly requested Dream action: accept, reject, defer, accept_idea, confirm_principle, mute, unmute, exclude_scope, or include_scope.' },
+    item_id: { type: 'string', description: 'Dream card ID from dream_view, or scope label for exclude_scope/include_scope.' },
+    scope: { type: 'string', default: 'personal', description: 'Target space: personal or project.' },
+    project_key: { type: 'string', description: 'Optional project key for project-space Dream items.' },
+    payload: { type: 'object', description: 'Optional structured action data (destination, revision, reasons, or project_key).' },
+    client_mutation_id: { type: 'string', description: 'Optional idempotency key recorded in the SHA-256 action receipt.' }
   }
 };
 
@@ -375,6 +495,10 @@ const STATIC_TOOL_REQUIRED = {
   update_memory: ['memory_id'],
   explain_memory: ['memory_id'],
   restore_memory: ['memory_id'],
+  memory_relationships: ['memory_id'],
+  link_memories: ['from_memory_id', 'to_memory_id'],
+  update_memory_relationship: ['memory_id', 'relationship_id', 'edge_kind', 'expected_version'],
+  remove_memory_relationship: ['memory_id', 'relationship_id', 'expected_version'],
   add_expense: ['item', 'amount'],
   ledger: ['action'],
   create_memory_todo: ['content'],
@@ -384,21 +508,26 @@ const STATIC_TOOL_REQUIRED = {
   record_event: ['content'],
   get_project_context: ['project_id'],
   get_project_summary: ['project_id'],
-  project: ['action']
+  project: ['action'],
+  dream_action: ['action', 'item_id']
 };
 
 const READ_ONLY_STATIC_TOOLS = new Set([
   'search_memory',
   'read_memory',
   'recall_context',
+  'memory_stats',
   'memory_overview',
   'memory_activity',
+  'memory_relationships',
   'open_ledger',
   'open_todo_board',
   'get_timeline',
   'get_project_context',
   'get_project_summary',
-  'open_project_workspace'
+  'open_project_workspace',
+  'search_knowledge',
+  'recall_cloud_skill'
 ]);
 
 const MULTI_ACTION_STATIC_TOOLS = new Set([
@@ -420,6 +549,10 @@ const STATIC_TOOL_NAMES = [
   'update_memory',
   'explain_memory',
   'restore_memory',
+  'memory_relationships',
+  'link_memories',
+  'update_memory_relationship',
+  'remove_memory_relationship',
   'add_expense',
   'list_ledger_transactions',
   'get_monthly_ledger_summary',
@@ -438,7 +571,12 @@ const STATIC_TOOL_NAMES = [
   'get_project_context',
   'get_project_summary',
   'project',
-  'open_project_workspace'
+  'open_project_workspace',
+  'search_knowledge',
+  'save_cloud_skill',
+  'recall_cloud_skill',
+  'dream_view',
+  'dream_action'
 ];
 
 export const STATIC_TOOLS = STATIC_TOOL_NAMES.map((name) => ({
@@ -918,6 +1056,24 @@ async function handleRequest(request, ctx) {
   }
 }
 
+function buildStdioAttributionHeaders(env = {}) {
+  const out = {};
+  const pairs = [
+    [AGENT_ID_ENV_VAR, AGENT_ID_HEADER],
+    [AGENT_INSTANCE_ENV_VAR, AGENT_INSTANCE_HEADER],
+    [DEVICE_ID_ENV_VAR, DEVICE_ID_HEADER],
+    [DEVICE_LABEL_ENV_VAR, DEVICE_LABEL_HEADER]
+  ];
+  for (const [envKey, headerName] of pairs) {
+    const raw = env?.[envKey];
+    if (typeof raw === 'string') {
+      const cleaned = raw.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 256);
+      if (cleaned) out[headerName] = cleaned;
+    }
+  }
+  return out;
+}
+
 async function ensureRemoteProbed(ctx) {
   if (ctx.probed || !canAttemptRemote(ctx)) return;
   ctx.probed = true;
@@ -928,7 +1084,8 @@ async function ensureRemoteProbed(ctx) {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
         authorization: `Bearer ${ctx.token}`,
-        'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
+        'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`,
+        ...buildStdioAttributionHeaders(ctx.env)
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -1131,7 +1288,8 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
       authorization: `Bearer ${ctx.token}`,
-      'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`
+      'user-agent': `XMemo-MCP-Stdio/${CLI_VERSION}`,
+      ...buildStdioAttributionHeaders(ctx.env)
     };
     if (ctx.sessionId && request.method !== 'initialize') {
       headers['mcp-session-id'] = ctx.sessionId;

@@ -46,11 +46,21 @@ The XMemo MCP server provides a comprehensive tool suite (the exact active tool 
 | `remember` | Store a durable memory (facts, preferences, decisions) | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
 | `recall` | Retrieve the most relevant memories for the current query | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
 | `recall_context` | Build structured memory context packs bounded by token budget | [`/docs/tools/recall-context`](https://docs.xmemo.dev/docs/tools/recall-context) |
+| `read_memory` | Read full or windowed content and lifecycle metadata of a memory or document | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `memory_stats` | Inspect aggregate memory statistics | [Memory Model](https://docs.xmemo.dev/docs/concepts/memory-model) |
 | `update_memory` | Modify contents or metadata of an existing memory | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
+| `memory_relationships` | List directed relationships linked to a memory | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `link_memories` | Create a directed relationship between two memories | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `update_memory_relationship` | Update relationship type or metadata on an existing link | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `remove_memory_relationship` | Remove a relationship link between two memories | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `explain_memory` | Explain why a memory was matched or recalled | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
 | `restore_memory` | Restore previously soft-deleted memories | [Governance](https://docs.xmemo.dev/docs/concepts/governance-retention) |
 | `forget` | Soft-delete or permanently remove a specified memory | [`/docs/tools/forget`](https://docs.xmemo.dev/docs/tools/forget) |
+| `search_knowledge` | Hybrid search across enabled Knowledge Bases | [Knowledge Bases](https://docs.xmemo.dev/docs/concepts/knowledge-bases) |
+| `save_cloud_skill` | Create, update, or URL-import a Cloud Skill | [Cloud Skills](https://docs.xmemo.dev/docs/concepts/cloud-skills) |
+| `recall_cloud_skill` | List, inspect, or render Cloud Skills | [Cloud Skills](https://docs.xmemo.dev/docs/concepts/cloud-skills) |
+| `dream_view` | Inspect Dream consolidation settings, runs, digests, and feed | [Dream Reflection](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
+| `dream_action` | Trigger, apply, or cancel Dream consolidation runs | [Dream Reflection](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
 | `create_memory_todo` | Create memory-linked TODO items and follow-ups | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `list_memory_todos` | List active TODO items | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `complete_memory_todo` | Mark a TODO item as completed | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
@@ -94,6 +104,7 @@ In clients supporting Streamable HTTP, add:
 - `XMEMO_KEY` (**Required**): Bearer token from [https://xmemo.dev](https://xmemo.dev).
 - `XMEMO_AGENT_ID` (Optional): Agent family identifier, e.g. `claude-code`, `cursor`, `copilot-cli`.
 - `XMEMO_AGENT_INSTANCE_ID` (Optional): Unique device instance identifier for audit and provenance attribution.
+- `XMEMO_DEVICE_ID` / `XMEMO_DEVICE_LABEL` (Optional): Device identifier and human-readable label forwarded by local MCP proxies.
 
 ### Mode 2: MCP OAuth Clients
 
@@ -180,7 +191,8 @@ Detailed setup instructions and client-specific options are documented at:
 
 | Client | Supported Mode | CLI Setup Command | Official Guide |
 |---|---|---|---|
-| **Cursor** | Streamable HTTP + Bearer Token | `xmemo setup cursor` | [Cursor Guide](https://docs.xmemo.dev/docs/mcp/cursor) |
+| **Cursor** | Streamable HTTP + OAuth / Bearer Token | `xmemo setup cursor` | [Cursor Guide](https://docs.xmemo.dev/docs/mcp/cursor) |
+| **VS Code** | Streamable HTTP (`servers.XMemo`) + MCP OAuth | `xmemo setup vscode` | [MCP Overview](https://docs.xmemo.dev/docs/mcp/overview) |
 | **Copilot CLI** | Local Proxy + Bearer Token | `xmemo setup copilot` | [Copilot CLI Guide](https://docs.xmemo.dev/docs/mcp/copilot-cli) |
 | **Gemini CLI** | Streamable HTTP + MCP OAuth | `xmemo setup gemini` | [Gemini CLI Guide](https://docs.xmemo.dev/docs/mcp/gemini) |
 | **Kiro** | Native HTTP OAuth / Key auth | `xmemo setup kiro` | [Kiro Guide](https://docs.xmemo.dev/docs/mcp/kiro) |

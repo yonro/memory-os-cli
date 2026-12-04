@@ -422,7 +422,7 @@ export function writeLoginHelp(io) {
   writeLine(io.stdout, '');
   writeLine(io.stdout, 'Interactive browser login asks once before storing the issued token unencrypted.');
   writeLine(io.stdout, 'Use --allow-plaintext to record that consent non-interactively. XMEMO_KEY remains preferred for managed environments.');
-  writeLine(io.stdout, 'Supported scopes: memory:read, memory:write, memory:restore, ledger:read, ledger:write, knowledge:read, knowledge:write.');
+  writeLine(io.stdout, 'Supported scopes: memory:read, memory:write, memory:delete, memory:restore, ledger:read, ledger:write, knowledge:read, knowledge:write, skills:read, skills:write.');
 }
 
 async function authorizePlaintextStorage(args, io, { action, interactive }) {

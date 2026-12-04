@@ -2,6 +2,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {
   CONSOLE_ACCOUNT_URL,
+  AUTH_BOUNDARY_CODES,
   COMMERCIAL_PLAN_ENTITLEMENT_CODES,
   COMMERCIAL_CAPACITY_CODES,
   COMMERCIAL_QUOTA_CODES,
@@ -129,7 +130,10 @@ export function exitCodeForHttpStatus(statusCode) {
 export function exitCodeForErrorCode(code) {
   if (!code || typeof code !== 'string') return null;
   const normalized = code.toLowerCase();
-  if (['unauthorized', 'forbidden', 'tenant_forbidden', 'auth_error', 'invalid_token', 'token_expired', 'authentication_required', 'missing_credentials'].includes(normalized)) {
+  if (
+    ['unauthorized', 'forbidden', 'tenant_forbidden', 'auth_error', 'invalid_token', 'token_expired', 'authentication_required', 'missing_credentials'].includes(normalized)
+    || (AUTH_BOUNDARY_CODES.has(normalized) && normalized !== 'binding_confirmation_required')
+  ) {
     return EXIT_CODE.AUTH_ERROR;
   }
   if (
@@ -140,7 +144,7 @@ export function exitCodeForErrorCode(code) {
     return EXIT_CODE.SERVER_ERROR;
   }
   if (
-    ['bad_request', 'invalid_argument', 'not_found', 'rate_limited', 'rate_limit_exceeded', 'quota_exceeded', 'precondition_required'].includes(normalized)
+    ['bad_request', 'invalid_argument', 'not_found', 'rate_limited', 'rate_limit_exceeded', 'quota_exceeded', 'precondition_required', 'version_conflict', 'endpoint_retired', 'binding_confirmation_required'].includes(normalized)
     || COMMERCIAL_PLAN_ENTITLEMENT_CODES.has(normalized)
     || COMMERCIAL_CAPACITY_CODES.has(normalized)
     || COMMERCIAL_QUOTA_CODES.has(normalized)

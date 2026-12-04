@@ -6,6 +6,12 @@ import { UsageError } from '../core/errors.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
 import { userHome } from '../core/runtime.js';
 import { credentialsPath } from '../network/auth.js';
+import { assertKnownOptions } from '../api/input.js';
+import { errorToExitCode } from '../api/errors.js';
+import { writeFailure, writeSuccess } from '../api/envelope.js';
+import { serviceContext } from '../api/service-context.js';
+import { writeHumanServiceHelp, writeServiceHelpSchema } from '../api/contracts/help-schema.js';
+import { writeHumanServiceFailure, writeHumanServiceResult } from '../api/service-output.js';
 import {
   credentialStatusCommand,
   loginCommand,
@@ -40,11 +46,19 @@ export function writeAccountHelp(io, subcommand) {
     writeTokenHelp(io);
     return 0;
   }
+  if (subcommand === 'whoami') {
+    if (writeHumanServiceHelp(io, 'account.whoami')) return 0;
+  }
+  if (subcommand === 'usage') {
+    if (writeHumanServiceHelp(io, 'account.usage')) return 0;
+  }
 
   writeLine(io.stdout, 'Account commands:');
   writeLine(io.stdout, `  ${COMMAND_NAME} account login [--base-url <url>] [--allow-plaintext] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} account logout [--yes] [--dry-run] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} account status [--verify] [--base-url <url>] [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} account whoami [--base-url <url>] [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} account usage [--base-url <url>] [--json]`);
   writeLine(io.stdout, `  ${COMMAND_NAME} account token <status|add|set> [--json]`);
   writeLine(io.stdout, '');
   writeLine(io.stdout, 'Manage XMemo account authentication, stored credentials, and tokens.');
@@ -181,6 +195,37 @@ export async function accountLogout(args, io) {
   return 0;
 }
 
+const ACCOUNT_SERVICE_FLAGS = ['--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json'];
+
+async function runAccountServiceGet(command, pathName, args, io) {
+  const outputJson = hasFlag(args, '--json');
+  try {
+    assertKnownOptions(args, ACCOUNT_SERVICE_FLAGS);
+    const nonFlags = args.filter((token) => !token.startsWith('-') && token !== '--');
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i];
+      if (['--timeout-ms', '--deadline', '--base-url', '--url'].includes(token)) i += 1;
+      else if (!token.startsWith('-')) throw new UsageError(`${command.replaceAll('.', ' ')} does not accept positional arguments: ${token}`);
+    }
+    void nonFlags;
+    const context = await serviceContext(args, io);
+    const response = await context.client.request({
+      method: 'GET',
+      path: pathName,
+      sideEffect: false,
+      retry: 'bounded'
+    });
+    const data = response?.data ?? response;
+    if (outputJson) writeSuccess(io, command, data);
+    else writeHumanServiceResult(io, command, data);
+    return 0;
+  } catch (error) {
+    if (outputJson) writeFailure(io, command, error);
+    else writeHumanServiceFailure(io, error);
+    return errorToExitCode(error);
+  }
+}
+
 export async function accountCommand(args, io) {
   const subcommand = args[0] ?? 'help';
 
@@ -191,7 +236,7 @@ export async function accountCommand(args, io) {
         ok: true,
         command: 'account',
         data: {
-          subcommands: ['login', 'logout', 'status', 'token'],
+          subcommands: ['login', 'logout', 'status', 'whoami', 'usage', 'token'],
           description: 'Manage XMemo account authentication, credentials, and tokens.'
         },
         error: null
@@ -203,6 +248,9 @@ export async function accountCommand(args, io) {
 
   const optionArgs = args.slice(1);
   if (hasFlag(optionArgs, '--help') || hasFlag(optionArgs, '-h')) {
+    if ((subcommand === 'whoami' || subcommand === 'usage') && hasFlag(optionArgs, '--json')) {
+      if (writeServiceHelpSchema(io, `account.${subcommand}`)) return 0;
+    }
     return writeAccountHelp(io, subcommand);
   }
 
@@ -216,6 +264,14 @@ export async function accountCommand(args, io) {
 
   if (subcommand === 'status') {
     return await credentialStatusCommand(optionArgs, io, { mode: 'account' });
+  }
+
+  if (subcommand === 'whoami') {
+    return await runAccountServiceGet('account.whoami', '/v1/auth/whoami', optionArgs, io);
+  }
+
+  if (subcommand === 'usage') {
+    return await runAccountServiceGet('account.usage', '/v1/usage', optionArgs, io);
   }
 
   if (subcommand === 'token') {

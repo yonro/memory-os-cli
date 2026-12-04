@@ -1,4 +1,4 @@
-import { CLI_VERSION, COMMAND_NAME } from '../core/constants.js';
+import { CLI_VERSION, COMMAND_NAME, DEVICE_ID_HEADER, DEVICE_LABEL_HEADER } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
 import { endpointUrl, normalizeBaseUrl } from '../network/http.js';
 import { isLoopbackHostname } from '../shared/origin-guard.js';
@@ -6,6 +6,12 @@ import { ContractRequiredError, InterruptedError, ServiceClientError, UnknownOut
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+function sanitizeAttributionHeader(value, maxLen = 256) {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+  return cleaned.slice(0, maxLen);
+}
 
 export function assertServiceOrigin(baseUrl) {
   const normalized = normalizeBaseUrl(baseUrl);
@@ -25,7 +31,9 @@ export function createServiceClient({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   agentId,
-  agentInstanceId
+  agentInstanceId,
+  deviceId,
+  deviceLabel
 }) {
   const serviceBaseUrl = assertServiceOrigin(baseUrl);
   if (!token || typeof token !== 'string') {
@@ -42,18 +50,40 @@ export function createServiceClient({
     throw new UsageError('timeoutMs must be a positive integer.');
   }
 
-  async function request({ method, path, query, body, sideEffect = false, retry = 'none', operation, timeoutMs: requestTimeoutMs = timeoutMs, deadlineMs }) {
+  const cleanAgentId = sanitizeAttributionHeader(agentId);
+  const cleanInstanceId = sanitizeAttributionHeader(agentInstanceId);
+  const cleanDeviceId = sanitizeAttributionHeader(deviceId);
+  const cleanDeviceLabel = sanitizeAttributionHeader(deviceLabel);
+
+  async function request({ method, path, query, body, sideEffect = false, retry = 'none', operation, timeoutMs: requestTimeoutMs = timeoutMs, deadlineMs, idempotencyKey, ifMatch, headers: extraHeaders }) {
     if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) throw new UsageError('Request timeout must be a positive integer.');
     if (deadlineMs !== undefined && (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0)) throw new UsageError('Request deadline must be a positive integer.');
     if (io.signal?.aborted) throw new InterruptedError('Local request interrupted before transmission.');
     const url = buildUrl(serviceBaseUrl, path, query);
     const headers = {
-      accept: 'application/json',
+      accept: 'application/json, application/problem+json',
       authorization: `Bearer ${token}`,
       'user-agent': `XMemo-CLI/${CLI_VERSION}`
     };
-    if (agentId) headers['X-Memory-OS-Agent-ID'] = agentId;
-    if (agentInstanceId) headers['X-Memory-OS-Agent-Instance-ID'] = agentInstanceId;
+    if (cleanAgentId) headers['X-Memory-OS-Agent-ID'] = cleanAgentId;
+    if (cleanInstanceId) headers['X-Memory-OS-Agent-Instance-ID'] = cleanInstanceId;
+    if (cleanDeviceId) headers[DEVICE_ID_HEADER] = cleanDeviceId;
+    if (cleanDeviceLabel) headers[DEVICE_LABEL_HEADER] = cleanDeviceLabel;
+    if (idempotencyKey !== undefined && idempotencyKey !== null) {
+      const cleanKey = sanitizeAttributionHeader(String(idempotencyKey), 256);
+      if (!cleanKey) throw new UsageError('Idempotency key must be a non-empty string.');
+      headers['Idempotency-Key'] = cleanKey;
+    }
+    if (ifMatch !== undefined && ifMatch !== null) {
+      const rawMatch = sanitizeAttributionHeader(String(ifMatch), 256);
+      if (!rawMatch) throw new UsageError('If-Match value must be a non-empty string.');
+      headers['If-Match'] = rawMatch.startsWith('"') || rawMatch === '*' ? rawMatch : `"${rawMatch}"`;
+    }
+    if (extraHeaders && typeof extraHeaders === 'object') {
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        if (v !== undefined && v !== null) headers[k] = sanitizeAttributionHeader(String(v), 512);
+      }
+    }
     const init = {
       method,
       headers,
@@ -82,7 +112,7 @@ export function createServiceClient({
         });
         if (!response.ok) {
           const safePayload = safeErrorData(payload, token);
-          const details = classifyHttpFailure(response.status, safePayload);
+          const details = classifyHttpFailure(response.status, safePayload, response.headers);
           if (details.retryable && attempt + 1 < attempts) {
             const detailRetryAfter = safePayload?.detail && typeof safePayload.detail === 'object' && Number.isFinite(Number(safePayload.detail.retry_after_seconds))
               ? String(safePayload.detail.retry_after_seconds)
@@ -106,7 +136,19 @@ export function createServiceClient({
           }
           throw new ServiceClientError(details.message, { ...details, data: safePayload });
         }
-        return { status: response.status, headers: response.headers, data: payload };
+        const etag = response.headers?.get?.('etag') ?? null;
+        const nextCursor = response.headers?.get?.('x-next-cursor') ?? null;
+        const requestId = response.headers?.get?.('x-request-id') ?? null;
+        const idempotencyReplayed = response.headers?.get?.('x-idempotency-replayed') === 'true';
+        return {
+          status: response.status,
+          headers: response.headers,
+          etag,
+          nextCursor,
+          requestId,
+          idempotencyReplayed,
+          data: payload
+        };
       } catch (error) {
         if (error instanceof ContractRequiredError || (error instanceof ServiceClientError && error.httpStatus)) throw error;
         if (sideEffect) throw new UnknownOutcomeError(`Service request outcome is unknown: ${method} ${path}.`, { cause: error, nextAction: 'Check service resource status; do not automatically retry this write.' });

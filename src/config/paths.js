@@ -24,6 +24,7 @@ export {
   defaultTraeConfigPath,
   defaultTraeSoloConfigPath,
   defaultDevinDesktopConfigPath,
+  defaultVscodeConfigPath,
   defaultWindsurfConfigPath,
   defaultZedConfigPath
 } from '../mcp/identity/paths.js';

@@ -28,6 +28,18 @@ export const COMMERCIAL_PLAN_ENTITLEMENT_CODES = new Set([
 export const COMMERCIAL_CAPACITY_CODES = new Set([
   'inventory_capacity_exceeded',
   'inventory_byodb_import_capacity_exceeded',
+  'connection_limit_exceeded',
+]);
+
+export const AUTH_BOUNDARY_CODES = new Set([
+  'token_audience_mismatch',
+  'token_space_binding_required',
+  'token_space_mismatch',
+  'team_membership_inactive',
+  'team_role_denied',
+  'unclaimed_agent_forbidden',
+  'agent_registration_disabled',
+  'binding_confirmation_required',
 ]);
 
 export const COMMERCIAL_QUOTA_CODES = new Set([
@@ -60,6 +72,7 @@ export const KNOWN_REFUSAL_CODES = new Set([
   ...COMMERCIAL_QUOTA_CODES,
   ...COMMERCIAL_TRANSIENT_409_CODES,
   ...COMMERCIAL_TRANSIENT_RATE_CODES,
+  ...AUTH_BOUNDARY_CODES,
 ]);
 
 const COMMERCIAL_REFUSAL_MESSAGES = Object.freeze({
@@ -72,7 +85,16 @@ const COMMERCIAL_REFUSAL_MESSAGES = Object.freeze({
   inventory_byodb_receipt_schema_missing: `Pending BYODB schema migrations are required before continuing. Apply BYODB migrations at ${CONSOLE_ACCOUNT_URL}.`,
   inventory_binding_owner_change_denied: `Changing the bound owner on this resource is not permitted. Review workspace bindings at ${CONSOLE_ACCOUNT_URL}.`,
   inventory_capacity_exceeded: `Agent connection or inventory capacity limit reached. Disconnect unused agent connections or upgrade your plan at ${CONSOLE_ACCOUNT_URL}.`,
+  connection_limit_exceeded: `Logical agent connection limit reached. Disconnect unused agent connections or upgrade your plan at ${CONSOLE_ACCOUNT_URL}.`,
   inventory_byodb_import_capacity_exceeded: `BYODB import capacity limit reached. Free capacity or upgrade your plan at ${CONSOLE_ACCOUNT_URL}.`,
+  token_audience_mismatch: 'This token is bound to a non-REST audience (such as /mcp) and cannot call REST (/v1) endpoints. Sign in via `xmemo account login` or supply a REST-authorized XMEMO_KEY.',
+  token_space_binding_required: `This operation requires a workspace-bound token. Check active token bindings at ${CONSOLE_ACCOUNT_URL}.`,
+  token_space_mismatch: 'This token is bound to a different workspace or team space and cannot access the requested space.',
+  team_membership_inactive: `Your membership in the requested team workspace is inactive. Review team access at ${CONSOLE_ACCOUNT_URL}.`,
+  team_role_denied: 'Your team role does not permit this action in the target team workspace.',
+  unclaimed_agent_forbidden: 'Unclaimed temporary agents cannot perform this action. Complete claim binding via the bind URL first.',
+  agent_registration_disabled: 'Temporary agent self-registration is disabled on this service. Sign in with a formal account instead.',
+  binding_confirmation_required: 'Two-phase human claim binding requires agent confirmation before formal credential handoff.',
   inventory_authority_incomplete: 'Account inventory authority is still initializing. Retry shortly.',
   inventory_census_incomplete: 'Account inventory census is still in progress. Retry shortly.',
   inventory_attempt_fenced: 'Concurrent inventory update superseded this attempt. Retry shortly.',

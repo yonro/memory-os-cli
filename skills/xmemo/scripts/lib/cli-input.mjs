@@ -3,24 +3,13 @@ import {
   COMMAND_FLAGS, AUTH_FLAGS, parseStrictBoolean, parsePositiveInteger,
   parseIntegerInRange, parseJsonObject,
 } from './core.mjs';
+import { BOOL_FLAGS, REQUIRED_FLAGS, normalizeMemoryFlagAliases } from './command-flags.mjs';
 import { outputContentTooLarge } from './api.mjs';
 import { readStdin, readStdinContent, readBoundedFile } from './bounded-read.mjs';
 import { normalizeTimeFilterAliases, validateTimeFilters } from './time-filters.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SENSITIVE_RE = /^(token|api[-_]?key|bearer|authorization|cookie|secret|password|passwd|credential|client[-_]?secret|refresh[-_]?token|access[-_]?token|private[-_]?key|xmemo[-_]?key)$/i;
-const BOOL_FLAGS = new Set([
-  'json', 'terminal', 'no-json', 'plain', 'verify', 'compact', 'help', 'version',
-  'check', 'allow-plaintext', 'from-stdin', 'anonymous', 'revoke-environment-token',
-  'expand-documents', 'expand_documents', 'if-unset', 'if_unset', 'latest',
-]);
-const REQUIRED_FLAGS = {
-  read: ['id'], relationships: ['id'], update: ['id'], forget: ['id'], restore: ['id'], remember: ['content|file'],
-  recall: ['query'], search: ['query'], 'recall-context': ['query'],
-  'knowledge-search': ['query'], 'search-knowledge': ['query'],
-  'todo-add': ['content'], 'todo-done': ['id|todo_id'], 'expense-add': ['item', 'amount'], 'expense-delete': ['id'], 'ledger-delete': ['id'],
-  'cloud-skill-show': ['id|slug'], 'cloud-skill-render': ['id|slug'],
-};
 
 const DEC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const parseDec = (v) => (DEC_RE.test(String(v).trim()) ? Number(v) : NaN);
@@ -137,6 +126,8 @@ export function validateCommandInput(command, sub, pos, options, flags) {
     if (!alts.some((k) => flags[k] !== undefined && String(flags[k]).trim())) throw new Error(`${command} requires --${alts.join(' or --')}.`);
   }
 
+  normalizeMemoryFlagAliases(command, flags);
+
   if (command === 'update') {
     const rawT = flags['memory-type'] ?? flags.memory_type;
     if (rawT !== undefined) {
@@ -144,7 +135,10 @@ export function validateCommandInput(command, sub, pos, options, flags) {
       flags.memory_type = String(rawT).trim();
       delete flags['memory-type'];
     }
-    if (!['content', 'path', 'metadata', 'bucket', 'scope', 'memory_type'].some((k) => flags[k] !== undefined)) {
+    if (flags.expected_version !== undefined) {
+      flags.expected_version = parsePositiveInteger(flags.expected_version, '--expected-version');
+    }
+    if (!['content', 'path', 'metadata', 'bucket', 'scope', 'memory_type', 'semantic_key', 'expires_at'].some((k) => flags[k] !== undefined)) {
       throw new Error('update requires at least one of --content, --path, --metadata, --memory-type, --bucket, or --scope.');
     }
   }
@@ -172,7 +166,7 @@ export function validateCommandInput(command, sub, pos, options, flags) {
   for (const k of ['max_items', 'max_tokens']) if (flags[k] !== undefined) flags[k] = parsePositiveInteger(flags[k], `--${k}`, k === 'max_items' ? 100 : 50_000);
   if (flags.ttl_seconds !== undefined) flags.ttl_seconds = parseIntegerInRange(flags.ttl_seconds, '--ttl_seconds', 0, command.startsWith('restart-') ? MAX_STATE_TTL_SECONDS : 604_800);
   if (flags.metadata !== undefined) flags.metadata = parseJsonObject(flags.metadata, '--metadata');
-  for (const b of ['explain', 'prefer_working', 'include_knowledge', 'restore_state', 'record_restore_event']) if (flags[b] !== undefined) flags[b] = parseStrictBoolean(flags[b], `--${b}`);
+  for (const b of ['explain', 'prefer_working', 'include_knowledge', 'restore_state', 'record_restore_event', 'dedupe', 'create_project']) if (flags[b] !== undefined) flags[b] = parseStrictBoolean(flags[b], `--${b}`);
   for (const k of ['timeline_limit', 'reminder_limit', 'decision_limit']) if (flags[k] !== undefined) flags[k] = parseIntegerInRange(flags[k], `--${k}`, 0, 100);
   if (flags.months !== undefined) flags.months = parsePositiveInteger(flags.months, '--months', 24);
   if (flags.month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(flags.month))) throw new Error('--month must be formatted as YYYY-MM.');

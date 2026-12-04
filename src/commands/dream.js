@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
 import { sleep } from '../core/runtime.js';
-import { assertKnownOptions, assertNoUnknownInputFields, booleanInput, readJsonInput, rejectInputFlagConflicts } from '../api/input.js';
+import { assertKnownOptions, assertNoUnknownInputFields, booleanInput, PAGINATION_CURSOR_FIELD, readJsonInput, rejectInputFlagConflicts } from '../api/input.js';
 import { createReadReceipt, prepareReadReceiptOut, readAndValidateReceipt, writeReadReceipt } from '../api/read-receipt.js';
 import { InterruptedError, PrerequisiteRequiredError, ServiceClientError, UnknownOutcomeError, errorToExitCode } from '../api/errors.js';
 import { writeFailure, writeSuccess } from '../api/envelope.js';
@@ -20,10 +20,10 @@ export async function dreamCommand(args, io) {
     if (subcommand !== 'help' && writeHumanServiceHelp(io, `dream.${subcommand}`)) return 0;
     writeLine(io.stdout, 'Dream commands:');
     writeLine(io.stdout, '  xmemo dream preview [--window-days <n>] [--wait] [--json]');
-    writeLine(io.stdout, '  xmemo dream list [--limit <n>] [--team <id>] [--json]');
+    writeLine(io.stdout, '  xmemo dream list [--limit <n>] [--cursor <cursor>] [--status <status>] [--trigger-kind <kind>] [--team <id>] [--json]');
     writeLine(io.stdout, '  xmemo dream show <run-id> [--wait] [--json]');
-    writeLine(io.stdout, '  xmemo dream digest <run-id> [--kind <kind>] [--limit <n>] [--offset <n>] [--team <id>] [--json]');
-    writeLine(io.stdout, '  xmemo dream feed [--limit <n>] [--team <id>] [--json]');
+    writeLine(io.stdout, '  xmemo dream digest (<run-id>|--latest) [--kind <kind>] [--limit <n>] [--offset <n>] [--team <id>] [--json]');
+    writeLine(io.stdout, '  xmemo dream feed [--limit <n>] [--cursor <cursor>] [--kind <kind>] [--run-id <id>] [--team <id>] [--json]');
     writeLine(io.stdout, '  xmemo dream apply <run-id> --item <id> --from <view.json> --yes [--json]');
     writeLine(io.stdout, '  xmemo dream cancel <run-id> --yes [--team <id>] [--json]');
     return 0;
@@ -79,31 +79,78 @@ async function previewDream(args, io, context) {
 }
 
 async function listDream(args, io, context) {
-  assertKnownOptions(args, ['--limit', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--limit', '--cursor', '--status', '--trigger-kind', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   if (positional(args)) throw new UsageError('dream list does not accept positional arguments.');
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['limit', 'team_id']);
-  rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--team', 'team_id']], args);
+  assertNoUnknownInputFields(input, ['limit', PAGINATION_CURSOR_FIELD, 'status', 'trigger_kind', 'team_id']);
+  rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--cursor', PAGINATION_CURSOR_FIELD], ['--status', 'status'], ['--trigger-kind', 'trigger_kind'], ['--team', 'team_id']], args);
   const rawLimit = optionValue(args, '--limit') ?? input?.limit;
-  const limit = rawLimit === undefined ? undefined : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
+  const limit = rawLimit === undefined || rawLimit === null ? undefined : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
+  const cursor = optionValue(args, '--cursor') ?? input?.cursor;
+  const status = optionValue(args, '--status') ?? input?.status;
+  const triggerKind = optionValue(args, '--trigger-kind') ?? input?.trigger_kind;
   const teamId = optionValue(args, '--team') ?? input?.team_id;
-  return await context.client.request({
+  const response = await context.client.request({
     method: 'GET',
     path: '/api/v1/me/dream/runs',
-    query: compact({ team_id: teamId, limit }),
+    query: compact({ team_id: teamId, limit, cursor, status, trigger_kind: triggerKind }),
     retry: 'bounded'
   });
+  return {
+    data: response.data,
+    meta: { nextCursor: response.data?.next_cursor ?? response.nextCursor ?? null }
+  };
+}
+
+async function resolveLatestDreamRun(context, teamId) {
+  const runsRes = await context.client.request({
+    method: 'GET',
+    path: '/api/v1/me/dream/runs',
+    query: compact({ status: 'succeeded', limit: 1, team_id: teamId }),
+    retry: 'bounded'
+  });
+  const runsData = runsRes.data;
+  const runs = Array.isArray(runsData)
+    ? runsData
+    : (Array.isArray(runsData?.runs) ? runsData.runs : (Array.isArray(runsData?.items) ? runsData.items : []));
+  const succeeded = runs.find((r) => !r?.status || String(r.status).toLowerCase() === 'succeeded') ?? null;
+  const id = succeeded?.run_id ?? succeeded?.id ?? null;
+  if (id) return { runId: id, inlineDigest: null };
+
+  if (!teamId) {
+    try {
+      const feedRes = await context.client.request({
+        method: 'GET',
+        path: '/api/v1/me/dream/feed',
+        query: { kind: 'digest', limit: 1 },
+        retry: 'bounded'
+      });
+      const feedData = feedRes.data;
+      const units = Array.isArray(feedData)
+        ? feedData
+        : (Array.isArray(feedData?.items) ? feedData.items : (Array.isArray(feedData?.units) ? feedData.units : []));
+      const digestUnit = units.find((u) => !u?.kind || String(u.kind).toLowerCase() === 'digest') ?? null;
+      if (digestUnit) {
+        const refRunId = digestUnit.run_id ?? digestUnit.dream_run_id ?? digestUnit.ref?.run_id ?? null;
+        if (refRunId) return { runId: refRunId, inlineDigest: null };
+        if (digestUnit.digest_summary) return { runId: null, inlineDigest: digestUnit };
+      }
+    } catch {}
+  }
+  return { runId: null, inlineDigest: null };
 }
 
 async function digestDream(args, io, context) {
-  assertKnownOptions(args, ['--kind', '--limit', '--offset', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--latest', '--kind', '--limit', '--offset', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['run_id', 'kind', 'limit', 'offset', 'team_id']);
-  rejectInputFlagConflicts(input, [['--kind', 'kind'], ['--limit', 'limit'], ['--offset', 'offset'], ['--team', 'team_id']], args);
+  assertNoUnknownInputFields(input, ['run_id', 'latest', 'kind', 'limit', 'offset', 'team_id']);
+  rejectInputFlagConflicts(input, [['--latest', 'latest'], ['--kind', 'kind'], ['--limit', 'limit'], ['--offset', 'offset'], ['--team', 'team_id']], args);
   const positionalRunId = positional(args);
   if (positionalRunId && input?.run_id !== undefined) throw new UsageError('Dream run ID cannot be supplied both positionally and in --input.');
-  const runId = positionalRunId ?? input?.run_id;
-  if (!runId) throw new UsageError('dream digest requires a run ID.');
+  const useLatest = hasFlag(args, '--latest') || booleanInput(input, 'latest');
+  const explicitRunId = positionalRunId ?? input?.run_id ?? null;
+  if (explicitRunId && useLatest) throw new UsageError('Cannot combine <run-id> with --latest.');
+  if (!explicitRunId && !useLatest) throw new UsageError('dream digest requires <run-id> or --latest.');
   const rawKind = optionValue(args, '--kind') ?? input?.kind ?? null;
   const rawLimit = optionValue(args, '--limit') ?? input?.limit ?? null;
   const rawOffset = optionValue(args, '--offset') ?? input?.offset ?? null;
@@ -114,6 +161,19 @@ async function digestDream(args, io, context) {
     : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
   const offset = rawOffset === null ? undefined : parseIntegerInRange(rawOffset, '--offset', { min: 0, max: 1_000_000 });
   const teamId = optionValue(args, '--team') ?? input?.team_id;
+
+  let runId = explicitRunId;
+  if (!runId) {
+    const resolved = await resolveLatestDreamRun(context, teamId);
+    if (resolved.inlineDigest) {
+      return { data: { run_id: null, digest: resolved.inlineDigest, items: [resolved.inlineDigest] } };
+    }
+    if (!resolved.runId) {
+      return { data: { run_id: null, digest: null, items: [] } };
+    }
+    runId = resolved.runId;
+  }
+
   const response = await context.client.request({
     method: 'GET',
     path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}/outcomes`,
@@ -144,20 +204,27 @@ async function digestDream(args, io, context) {
 }
 
 async function feedDream(args, io, context) {
-  assertKnownOptions(args, ['--limit', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--limit', '--cursor', '--kind', '--run-id', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   if (positional(args)) throw new UsageError('dream feed does not accept positional arguments.');
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['limit', 'team_id']);
-  rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--team', 'team_id']], args);
+  assertNoUnknownInputFields(input, ['limit', PAGINATION_CURSOR_FIELD, 'kind', 'run_id', 'team_id']);
+  rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--cursor', PAGINATION_CURSOR_FIELD], ['--kind', 'kind'], ['--run-id', 'run_id'], ['--team', 'team_id']], args);
   const rawLimit = optionValue(args, '--limit') ?? input?.limit;
-  const limit = rawLimit === undefined ? undefined : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 100 });
+  const limit = rawLimit === undefined || rawLimit === null ? undefined : parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 200 });
+  const cursor = optionValue(args, '--cursor') ?? input?.cursor;
+  const kind = optionValue(args, '--kind') ?? input?.kind;
+  const runId = optionValue(args, '--run-id') ?? input?.run_id;
   const teamId = optionValue(args, '--team') ?? input?.team_id;
-  return await context.client.request({
+  const response = await context.client.request({
     method: 'GET',
     path: '/api/v1/me/dream/feed',
-    query: compact({ team_id: teamId, limit }),
+    query: compact({ team_id: teamId, limit, cursor, kind, run_id: runId }),
     retry: 'bounded'
   });
+  return {
+    data: response.data,
+    meta: { nextCursor: response.data?.next_cursor ?? response.nextCursor ?? null }
+  };
 }
 
 async function cancelDream(args, io, context) {
@@ -278,7 +345,7 @@ async function run(command, args, io, handler, preflight = null) {
 }
 
 function positional(args) {
-  const optionsWithValue = new Set(['--input', '--window-days', '--idempotency-key', '--wait-timeout', '--team', '--from', '--item', '--receipt-out', '--kind', '--limit', '--offset', '--timeout-ms', '--deadline', '--base-url', '--url']);
+  const optionsWithValue = new Set(['--input', '--window-days', '--idempotency-key', '--wait-timeout', '--team', '--from', '--item', '--receipt-out', '--kind', '--limit', '--offset', '--cursor', '--status', '--trigger-kind', '--run-id', '--timeout-ms', '--deadline', '--base-url', '--url']);
   const values = [];
   let endOfOptions = false;
   for (let index = 0; index < args.length; index += 1) {

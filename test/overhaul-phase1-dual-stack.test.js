@@ -54,8 +54,8 @@ test('Phase 1: shared skill modules match src/shared byte-for-byte and enforce 1
   );
 });
 
-test('Phase 1: CLI classifyHttpFailure handles all 33 shared commercial refusal codes', () => {
-  assert.equal(KNOWN_REFUSAL_CODES.size, 33);
+test('Phase 1: CLI classifyHttpFailure handles all 42 shared commercial and auth-boundary refusal codes', () => {
+  assert.equal(KNOWN_REFUSAL_CODES.size, 42);
 
   const dream403 = classifyHttpFailure(403, { detail: { code: 'dream_preview_entitlement_required' } });
   assert.equal(dream403.code, 'PERMISSION_DENIED');

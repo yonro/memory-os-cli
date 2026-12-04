@@ -152,10 +152,15 @@ export async function handleMemory(ctx) {
 
       const projected = {
         id: record.id || record.memory_id || flags.id,
-        path: record.path || record.canonical_path || '',
+        path: record.path || record.location || record.canonical_path || '',
         content: slicedContent,
         version: record.version || record.updated_at || record.created_at || null,
         truncated,
+        ...(record.memory_type !== undefined ? { memory_type: record.memory_type } : {}),
+        ...(record.bucket !== undefined ? { bucket: record.bucket } : {}),
+        ...(record.scope !== undefined ? { scope: record.scope } : {}),
+        ...(record.project !== undefined ? { project: record.project } : {}),
+        ...(record.expires_at !== undefined ? { expires_at: record.expires_at } : {}),
       };
 
       if (options.json) {

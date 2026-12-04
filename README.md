@@ -174,7 +174,8 @@ All client configurations, recipes, and capabilities are declared centrally in `
 | Client | Recommended command | Connection |
 | --- | --- | --- |
 | **Codex** | `xmemo setup codex` | Hosted MCP + behavior profile |
-| **Cursor** | `xmemo setup cursor` | Hosted MCP + Bearer Token + behavior profile |
+| **Cursor** | `xmemo setup cursor` | Hosted MCP (`--auth oauth` or Bearer Token) + behavior profile |
+| **VS Code** | `xmemo setup vscode` | Hosted MCP (`servers.XMemo`) + OAuth |
 | **Copilot CLI** | `xmemo setup copilot` | Local authenticated proxy (or `--auth oauth` hosted MCP) |
 | **Gemini CLI** | `xmemo setup gemini` | Hosted MCP + OAuth |
 | **Antigravity** | `xmemo setup antigravity` | Hosted MCP + OAuth |
@@ -234,7 +235,7 @@ browser authorization.
 ### Local stdio MCP
 
 `xmemo-mcp` is an optional stdio entry point for local CLI/headless clients
-that cannot use the browser OAuth flow. Safe discovery exposes 31 tools, three
+that cannot use the browser OAuth flow. Safe discovery exposes 40 tools, three
 prompts, and two documentation resources without a token. Tool execution uses
 `XMEMO_KEY`, an approved credential written by `xmemo login`, or a static
 token from the launching environment.
@@ -270,15 +271,15 @@ Install-free MCP configuration:
 OpenClaw and Hermes have dedicated memory providers. Their default setup avoids
 installing a second, duplicate XMemo tool surface:
 
-- **OpenClaw**: installs the pinned plugin `clawhub:@xmemo/openclaw-memory@1.0.18` without `--force` by default. Re-running setup gracefully detects existing installations; use `--force` to reinstall or overwrite.
-- **Hermes**: installs the pinned provider package `hermes-xmemo==1.1.3` via `pip install` without `-U`.
+- **OpenClaw**: installs the pinned plugin `clawhub:@xmemo/openclaw-memory@1.1.1` without `--force` by default. Re-running setup gracefully detects existing installations; use `--force` to reinstall or overwrite.
+- **Hermes**: installs the pinned provider package `hermes-xmemo==1.2.1` via `pip install` without `-U`.
 - Every install command prints the exact command before executing. Use `--dry-run` to preview actions without installing.
 
 ```bash
-# Native OpenClaw plugin (clawhub:@xmemo/openclaw-memory@1.0.18) + XMemo Skill
+# Native OpenClaw plugin (clawhub:@xmemo/openclaw-memory@1.1.1) + XMemo Skill
 xmemo setup openclaw
 
-# Native Hermes memory provider (hermes-xmemo==1.1.3)
+# Native Hermes memory provider (hermes-xmemo==1.2.1)
 xmemo setup hermes
 ```
 
@@ -401,8 +402,8 @@ The CLI provides a curated, static index of verified agent plugins shipped direc
 
 | Plugin ID | Platform / Agent | Kind | Status | Integration |
 | --- | --- | --- | --- | --- |
-| `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.0.18` (auto-prompts `update` if already installed) |
-| `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (fallback: `python -m pip install hermes-xmemo==1.1.3`) |
+| `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.1.1` (auto-prompts `update` if already installed) |
+| `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (fallback: `python -m pip install hermes-xmemo==1.2.1`) |
 | `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone verified against commit `9f87488` (defaults to `~/.xmemo/plugins/claude-code`) |
 | `cursor` | Cursor | `marketplace` | Preview | Cursor Marketplace plugin |
 | `gemini-cli` | Gemini CLI | `native-cli` | Preview | `gemini extensions install https://github.com/yonro/xmemo-gemini-cli --ref 39e25b185b5157490d1683e4ca8c5c5fb1312a88` |
@@ -603,12 +604,22 @@ xmemo plugin status [<id>] [--all] [--json]
 ```bash
 xmemo memory add --content "Remember this" --path notes/example --json
 xmemo memory search "example" --json
-xmemo memory read <id> --json
+xmemo memory read <id> [--offset <n>] [--limit <n>] --json
+xmemo memory update <id> --content "Updated" [--expected-version <n>] --json
+xmemo memory stats [--group-by memory_type] --json
+xmemo memory relationships <id> --json
 xmemo memory list [--path-prefix <prefix>] [--project <name>] [--query <text>] [--type <type>] [--all] [--limit <n>] [--offset <n>] --json
 xmemo memory delete <id> [--reason <text>] [--yes] --json
 xmemo memory restore <id> [--yes] --json
 xmemo memory import --file memories.jsonl [--dry-run] [--idempotency-key <key>] [--yes] --json
 xmemo memory ledger-delete --id <transaction-uuid> --yes --json
+xmemo project context <project-id> --json
+xmemo project todo list <project-id> [--status <status>] [--cursor <cursor>] --json
+xmemo project todo add <project-id> --content "Review API contract" --json
+xmemo project todo update <project-id> <todo-id> --action complete --json
+xmemo project decision list <project-id> [--status <status>] [--cursor <cursor>] --json
+xmemo project decision add <project-id> --context "Select public contract scope" --json
+xmemo project decision update <project-id> <decision-id> --action resolve --resolution "Approved" --json
 xmemo context recall "resume this task" --include-knowledge --json
 xmemo state save --current-task "ship the client" --next-action "run tests" --json
 xmemo state restore --json

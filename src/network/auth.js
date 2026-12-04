@@ -29,11 +29,14 @@ import {
 export const DEVICE_LOGIN_SCOPES = Object.freeze([
   'memory:read',
   'memory:write',
+  'memory:delete',
   'memory:restore',
   'ledger:write',
   'ledger:read',
   'knowledge:read',
-  'knowledge:write'
+  'knowledge:write',
+  'skills:read',
+  'skills:write'
 ]);
 export const DEFAULT_DEVICE_LOGIN_SCOPES = Object.freeze([
   'memory:read', 'memory:write', 'memory:restore', 'ledger:write', 'ledger:read', 'knowledge:read'
@@ -177,8 +180,10 @@ function formatDeviceLoginError(payload, rawError) {
   const description = sanitizeDeviceText(rawDescription);
   const combined = `${label} ${serviceCode ?? ''} ${reason ?? ''} ${description}`.toLowerCase();
   const isCapacityExceeded = serviceCode === 'inventory_capacity_exceeded'
+    || serviceCode === 'connection_limit_exceeded'
     || reason === 'quota_exhausted'
     || combined.includes('inventory_capacity_exceeded')
+    || combined.includes('connection_limit_exceeded')
     || combined.includes('capacity_exceeded')
     || combined.includes('quota_exhausted')
     || combined.includes('connection limit');

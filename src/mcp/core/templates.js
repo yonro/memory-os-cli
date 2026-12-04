@@ -33,11 +33,138 @@ export function mcpConfigTemplate(clientId, mcpUrl, options = {}) {
     };
   }
 
+  if (clientId === 'chatgpt') {
+    const baseUrl = new URL(mcpUrl);
+    baseUrl.pathname = '';
+    const origin = baseUrl.toString().replace(/\/$/, '');
+    return {
+      client: clientId,
+      serverName: MCP_SERVER_NAME,
+      snippetFormat: 'json',
+      authentication: 'oauth',
+      authMode: 'oauth',
+      snippet: {
+        mcpServers: {
+          [MCP_SERVER_NAME]: {
+            url: mcpUrl,
+            transport: 'streamable-http',
+            auth: {
+              type: 'oauth2',
+              authorization_url: `${origin}/oauth/authorize`,
+              token_url: `${origin}/oauth/token`,
+              resource: mcpUrl,
+              protected_resource_metadata_url: `${origin}/.well-known/oauth-protected-resource`,
+              scopes: ['memory:read', 'memory:write']
+            }
+          }
+        }
+      },
+      requiresEnv: [],
+      optionalEnv: [],
+      agentIdentity: {
+        agentId: 'chatgpt',
+        agentIdHeader: AGENT_ID_HEADER,
+        agentInstanceEnvVar: AGENT_INSTANCE_ENV_VAR,
+        agentInstanceHeader: AGENT_INSTANCE_HEADER,
+        identityHeadersSupported: false
+      },
+      agentInstanceGeneration: agentInstanceGenerationPolicy(clientId, options),
+      mcpUrl,
+      writesTokenValue: false
+    };
+  }
+
+  if (clientId === 'autonomous-agent') {
+    const auth = options.auth ?? 'oauth';
+    const baseUrl = new URL(mcpUrl);
+    baseUrl.pathname = '';
+    const origin = baseUrl.toString().replace(/\/$/, '');
+    if (auth === 'key') {
+      return {
+        client: clientId,
+        serverName: MCP_SERVER_NAME,
+        snippetFormat: 'json',
+        authentication: 'env-bearer',
+        authMode: 'key',
+        snippet: {
+          mcpServers: {
+            [MCP_SERVER_NAME]: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: mcpUrl,
+              headers: {
+                Authorization: `Bearer \${${TOKEN_ENV_VAR}}`,
+                [AGENT_ID_HEADER]: 'autonomous-agent',
+                [AGENT_INSTANCE_HEADER]: `\${${AGENT_INSTANCE_ENV_VAR}}`
+              }
+            }
+          }
+        },
+        requiresEnv: [TOKEN_ENV_VAR],
+        optionalEnv: [AGENT_INSTANCE_ENV_VAR],
+        agentIdentity: {
+          agentId: 'autonomous-agent',
+          agentIdHeader: AGENT_ID_HEADER,
+          agentInstanceEnvVar: AGENT_INSTANCE_ENV_VAR,
+          agentInstanceHeader: AGENT_INSTANCE_HEADER
+        },
+        agentInstanceGeneration: agentInstanceGenerationPolicy(clientId, options),
+        mcpUrl,
+        writesTokenValue: false
+      };
+    }
+    return {
+      client: clientId,
+      serverName: MCP_SERVER_NAME,
+      snippetFormat: 'json',
+      authentication: 'oauth',
+      authMode: 'oauth',
+      snippet: {
+        mcpServers: {
+          [MCP_SERVER_NAME]: {
+            type: 'http',
+            transport: 'streamable-http',
+            url: mcpUrl,
+            headers: {
+              [AGENT_ID_HEADER]: 'autonomous-agent',
+              [AGENT_INSTANCE_HEADER]: `\${${AGENT_INSTANCE_ENV_VAR}}`
+            },
+            auth: {
+              type: 'oauth2',
+              flow: 'authorization_code',
+              pkce_required: true,
+              resource: mcpUrl,
+              authorization_server_metadata_url: `${origin}/.well-known/oauth-authorization-server`,
+              protected_resource_metadata_url: `${origin}/.well-known/oauth-protected-resource`,
+              authorization_url: `${origin}/oauth/authorize`,
+              token_url: `${origin}/oauth/token`,
+              scopes: ['memory:read', 'memory:write']
+            }
+          }
+        }
+      },
+      requiresEnv: [],
+      optionalEnv: [AGENT_INSTANCE_ENV_VAR],
+      agentIdentity: {
+        agentId: 'autonomous-agent',
+        agentIdHeader: AGENT_ID_HEADER,
+        agentInstanceEnvVar: AGENT_INSTANCE_ENV_VAR,
+        agentInstanceHeader: AGENT_INSTANCE_HEADER
+      },
+      agentInstanceGeneration: agentInstanceGenerationPolicy(clientId, options),
+      mcpUrl,
+      writesTokenValue: false
+    };
+  }
+
   const jsonDefinition = jsonMcpClientDefinition(clientId);
   if (jsonDefinition) {
     const identityClientId = jsonDefinition.defaultIdentityId ?? clientId;
-    return jsonDefinition.authentication === 'oauth' && !(clientId === 'kiro' && options.auth === 'key')
-      ? oauthJsonMcpTemplate(clientId, identityClientId, mcpUrl, jsonClientConfig(clientId, mcpUrl, undefined, options), options)
+    const isOAuth = (jsonDefinition.authentication === 'oauth' && !(clientId === 'kiro' && options.auth === 'key'))
+      || (clientId === 'cursor' && options.auth === 'oauth');
+    const omitInstanceEnv = Boolean(jsonDefinition.omitIdentityHeaders) || (clientId === 'cursor' && options.auth === 'oauth');
+    return isOAuth
+      ? oauthJsonMcpTemplate(clientId, identityClientId, mcpUrl, jsonClientConfig(clientId, mcpUrl, undefined, options), { ...options, omitInstanceEnv })
       : bearerJsonMcpTemplate(clientId, identityClientId, mcpUrl, jsonClientConfig(clientId, mcpUrl, undefined, options), options);
   }
 
@@ -170,7 +297,7 @@ function oauthJsonMcpTemplate(clientId, identityClientId, mcpUrl, snippet, optio
     snippetFormat: 'json',
     snippet,
     requiresEnv: [],
-    optionalEnv: [AGENT_INSTANCE_ENV_VAR],
+    optionalEnv: options?.omitInstanceEnv ? [] : [AGENT_INSTANCE_ENV_VAR],
     authentication: 'oauth',
     agentIdentity: {
       agentId: identityClientId,

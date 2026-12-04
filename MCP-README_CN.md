@@ -46,11 +46,21 @@ XMemo MCP 服务端提供丰富的核心工具集合（具体工具集根据客�
 | `remember` | 存储一条持久记忆（事实、偏好、决策等） | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
 | `recall` | 检索与当前上下文最相关的记忆条目 | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
 | `recall_context` | 针对特定任务构建结构化、受 Token 预算约束的记忆上下文包 | [`/docs/tools/recall-context`](https://docs.xmemo.dev/docs/tools/recall-context) |
+| `read_memory` | 读取单条记忆或关联文档的完整/分页内容与生命周期元数据 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `memory_stats` | 查看记忆的聚合统计指标 | [记忆模型](https://docs.xmemo.dev/docs/concepts/memory-model) |
 | `update_memory` | 更新已有记忆的内容或元数据 | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
+| `memory_relationships` | 查询指定记忆关联的有向关系边 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `link_memories` | 在两条记忆之间建立有向语义关联 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `update_memory_relationship` | 更新已有记忆关联边的类型或元数据 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `remove_memory_relationship` | 移除两条记忆之间的关联边 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `explain_memory` | 解释某条记忆的召回与匹配依据 | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
 | `restore_memory` | 恢复此前被软删除的记忆 | [数据治理](https://docs.xmemo.dev/docs/concepts/governance-retention) |
 | `forget` | 软删除或永久删除指定记忆条目 | [`/docs/tools/forget`](https://docs.xmemo.dev/docs/tools/forget) |
+| `search_knowledge` | 在已启用的知识库中执行混合检索 | [知识库](https://docs.xmemo.dev/docs/concepts/knowledge-bases) |
+| `save_cloud_skill` | 创建、更新或从 URL 导入云端技能（Cloud Skill） | [云端技能](https://docs.xmemo.dev/docs/concepts/cloud-skills) |
+| `recall_cloud_skill` | 列出、查看或渲染云端技能（Cloud Skill） | [云端技能](https://docs.xmemo.dev/docs/concepts/cloud-skills) |
+| `dream_view` | 查看 Dream 记忆整理配置、运行记录、摘要与动态流 | [Dream 整理](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
+| `dream_action` | 触发、应用或取消 Dream 记忆整理任务 | [Dream 整理](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
 | `create_memory_todo` | 创建与记忆关联的待办事项与跟进任务 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `list_memory_todos` | 列出当前活跃的待办事项 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `complete_memory_todo` | 标记指定待办事项为已完成 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
@@ -94,6 +104,7 @@ XMemo MCP 服务端提供丰富的核心工具集合（具体工具集根据客�
 - `XMEMO_KEY`（**必需**）：XMemo 颁发的 Bearer Token，在 [https://xmemo.dev](https://xmemo.dev) 注册并获取。
 - `XMEMO_AGENT_ID`（可选）：智能体家族标识，如 `claude-code`、`cursor`、`copilot-cli`。
 - `XMEMO_AGENT_INSTANCE_ID`（可选）：设备级唯一实例标识符，用于来源归因与会话追踪。
+- `XMEMO_DEVICE_ID` / `XMEMO_DEVICE_LABEL`（可选）：设备唯一标识与可读名称，由本地 MCP 代理自动转发。
 
 ### 方式二：MCP OAuth 客户端
 
@@ -180,7 +191,8 @@ xmemo-mcp
 
 | 客户端 | 支持方式 | CLI 配置命令 | 官方文档 |
 |--------|----------|--------------|----------|
-| **Cursor** | Streamable HTTP + Bearer Token | `xmemo setup cursor` | [Cursor 接入指南](https://docs.xmemo.dev/docs/mcp/cursor) |
+| **Cursor** | Streamable HTTP + OAuth / Bearer Token | `xmemo setup cursor` | [Cursor 接入指南](https://docs.xmemo.dev/docs/mcp/cursor) |
+| **VS Code** | Streamable HTTP (`servers.XMemo`) + MCP OAuth | `xmemo setup vscode` | [MCP 概览](https://docs.xmemo.dev/docs/mcp/overview) |
 | **Copilot CLI** | Local Proxy + Bearer Token | `xmemo setup copilot` | [Copilot CLI 指南](https://docs.xmemo.dev/docs/mcp/copilot-cli) |
 | **Gemini CLI** | Streamable HTTP + MCP OAuth | `xmemo setup gemini` | [Gemini CLI 指南](https://docs.xmemo.dev/docs/mcp/gemini) |
 | **Kiro** | 原生 HTTP OAuth / Key 认证 | `xmemo setup kiro` | [Kiro 指南](https://docs.xmemo.dev/docs/mcp/kiro) |

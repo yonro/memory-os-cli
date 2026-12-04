@@ -161,14 +161,15 @@ XMemo CLI 采用一致性与健壮性导向的四层核心架构设计：
 4. **顺序执行与幂等保障**：按依赖顺序应用各个步骤，遇到首个错误立即停止。对已配置完成的客户端重复执行会自动检测已是最新状态并提示 `Nothing to do`。
 
 ### 4. 声明式客户端注册表
-所有 25 个客户端的配置结构、安装配方与能力均集中声明于 `src/clients/registry.js`。命令业务层完全通用化，零客户端 ID 硬编码。支持通过 `registerClient()` 在运行时动态扩展新平台支持。
+所有 26 个客户端的配置结构、安装配方与能力均集中声明于 `src/clients/registry.js`。命令业务层完全通用化，零客户端 ID 硬编码。支持通过 `registerClient()` 在运行时动态扩展新平台支持。
 
 ## 支持的客户端集成
 
 | 客户端 | 推荐配置命令 | 连接方式 |
 | --- | --- | --- |
 | **Codex** | `xmemo setup codex` | 托管 MCP + 行为规范 Profile |
-| **Cursor** | `xmemo setup cursor` | 托管 MCP + Bearer Token + 行为规范 Profile |
+| **Cursor** | `xmemo setup cursor` | 托管 MCP（支持 `--auth oauth` 或 Bearer Token）+ 行为规范 Profile |
+| **VS Code** | `xmemo setup vscode` | 托管 MCP（`servers.XMemo`）+ OAuth |
 | **Copilot CLI** | `xmemo setup copilot` | 本地认证代理（或 `--auth oauth` 直连托管 MCP） |
 | **Gemini CLI** | `xmemo setup gemini` | 托管 MCP + OAuth |
 | **Antigravity** | `xmemo setup antigravity` | 托管 MCP + OAuth |
@@ -216,7 +217,7 @@ OAuth 原生配置结构示例：
 
 ### 本地 stdio MCP
 
-`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 31 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
+`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 40 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
 
 全局安装后直接调用：
 
@@ -248,15 +249,15 @@ CLI 全局安装后，`xmemo mcp serve` 效果与上述相同。
 
 OpenClaw 和 Hermes 拥有定制的原生记忆提供者插件。默认配置会自动避开创建重复的 MCP 工具外挂层：
 
-- **OpenClaw**: 默认安装版本锁定的插件 `clawhub:@xmemo/openclaw-memory@1.0.18`，不携带 `--force` 参数。重复执行时会自动检测已安装状态；如需重新安装或覆盖，请显式传入 `--force`。
-- **Hermes**: 默认通过 `pip install` 安装版本锁定的提供者包 `hermes-xmemo==1.1.3`，不携带 `-U` 参数。
+- **OpenClaw**: 默认安装版本锁定的插件 `clawhub:@xmemo/openclaw-memory@1.1.1`，不携带 `--force` 参数。重复执行时会自动检测已安装状态；如需重新安装或覆盖，请显式传入 `--force`。
+- **Hermes**: 默认通过 `pip install` 安装版本锁定的提供者包 `hermes-xmemo==1.2.1`，不携带 `-U` 参数。
 - 所有安装命令在执行前都会打印出确切运行的命令与包规约；使用 `--dry-run` 预览将要执行的操作而不实际运行。
 
 ```bash
-# 原生 OpenClaw 插件 (clawhub:@xmemo/openclaw-memory@1.0.18) + XMemo Skill
+# 原生 OpenClaw 插件 (clawhub:@xmemo/openclaw-memory@1.1.1) + XMemo Skill
 xmemo setup openclaw
 
-# 原生 Hermes 记忆提供者 (hermes-xmemo==1.1.3)
+# 原生 Hermes 记忆提供者 (hermes-xmemo==1.2.1)
 xmemo setup hermes
 ```
 
@@ -378,8 +379,8 @@ CLI 随 `@xmemo/client` 内置了经过官方验证的静态插件索引，每�
 
 | 插件 ID | 平台 / 智能体 | 类型 (Kind) | 状态 | 安装方式 |
 | --- | --- | --- | --- | --- |
-| `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.0.18` (已安装时自动引导 update 更新) |
-| `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (兜底: `python -m pip install hermes-xmemo==1.1.3`) |
+| `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.1.1` (已安装时自动引导 update 更新) |
+| `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (兜底: `python -m pip install hermes-xmemo==1.2.1`) |
 | `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone 校验 commit `9f87488` (默认安装至 `~/.xmemo/plugins/claude-code`) |
 | `cursor` | Cursor | `marketplace` | Preview | Cursor 插件市场安装 |
 | `gemini-cli` | Gemini CLI | `native-cli` | Preview | `gemini extensions install https://github.com/yonro/xmemo-gemini-cli --ref 39e25b185b5157490d1683e4ca8c5c5fb1312a88` |
@@ -578,12 +579,22 @@ xmemo plugin status [<id>] [--all] [--json]
 ```bash
 xmemo memory add --content "Remember this" --path notes/example --json
 xmemo memory search "example" --json
-xmemo memory read <id> --json
+xmemo memory read <id> [--offset <n>] [--limit <n>] --json
+xmemo memory update <id> --content "Updated" [--expected-version <n>] --json
+xmemo memory stats [--group-by memory_type] --json
+xmemo memory relationships <id> --json
 xmemo memory list [--path-prefix <prefix>] [--project <name>] [--query <text>] [--type <type>] [--all] [--limit <n>] [--offset <n>] --json
 xmemo memory delete <id> [--reason <text>] [--yes] --json
 xmemo memory restore <id> [--yes] --json
 xmemo memory import --file memories.jsonl [--dry-run] [--idempotency-key <key>] [--yes] --json
 xmemo memory ledger-delete --id <transaction-uuid> --yes --json
+xmemo project context <project-id> --json
+xmemo project todo list <project-id> [--status <status>] [--cursor <cursor>] --json
+xmemo project todo add <project-id> --content "Review API contract" --json
+xmemo project todo update <project-id> <todo-id> --action complete --json
+xmemo project decision list <project-id> [--status <status>] [--cursor <cursor>] --json
+xmemo project decision add <project-id> --context "Select public contract scope" --json
+xmemo project decision update <project-id> <decision-id> --action resolve --resolution "Approved" --json
 xmemo context recall "resume this task" --include-knowledge --json
 xmemo state save --current-task "ship the client" --next-action "run tests" --json
 xmemo state restore --json

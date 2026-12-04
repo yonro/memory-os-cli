@@ -88,11 +88,11 @@ async function invoke(args, options = {}) {
   return { code, stdout, stderr };
 }
 
-test('client registry: contains exactly 25 supported clients with complete schema', () => {
-  assert.equal(CLIENT_REGISTRY.length, 25);
+test('client registry: contains exactly 26 supported clients with complete schema', () => {
+  assert.equal(CLIENT_REGISTRY.length, 26);
   const ids = allClientIds();
-  assert.equal(ids.length, 25);
-  assert.equal(new Set(ids).size, 25, 'All client IDs must be unique');
+  assert.equal(ids.length, 26);
+  assert.equal(new Set(ids).size, 26, 'All client IDs must be unique');
 
   for (const client of CLIENT_REGISTRY) {
     assert.ok(client.id, 'client must have id');
@@ -115,11 +115,11 @@ test('client registry: contains exactly 25 supported clients with complete schem
 });
 
 test('client registry: helper functions query registry correctly', () => {
-  assert.equal(allClients().length, 25);
-  assert.equal(supportedSetupClientIds().length, 25);
-  assert.equal(supportedMcpClientIds().length, 25);
-  assert.equal(supportedMcpClients().length, 25);
-  assert.equal(supportedUninstallClientIds().length, 25);
+  assert.equal(allClients().length, 26);
+  assert.equal(supportedSetupClientIds().length, 26);
+  assert.equal(supportedMcpClientIds().length, 26);
+  assert.equal(supportedMcpClients().length, 26);
+  assert.equal(supportedUninstallClientIds().length, 26);
 
   // Profile clients: 11 supported
   const profileIds = supportedProfileClientIds();
@@ -294,7 +294,7 @@ test('uninstall error text: no duplicate openclaw in uninstall error', async () 
   assert.equal(openclawCount, 1, 'openclaw must appear exactly once');
 
   assert.equal(new Set(clientList).size, clientList.length, 'Every client ID must appear exactly once');
-  assert.equal(clientList.length, 25, 'All 25 registry client IDs must appear in uninstall error');
+  assert.equal(clientList.length, 26, 'All 26 registry client IDs must appear in uninstall error');
 });
 
 test('doctor output: labels remote discovery clients clearly as server-supported', async () => {

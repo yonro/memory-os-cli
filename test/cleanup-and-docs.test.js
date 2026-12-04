@@ -66,7 +66,7 @@ test('top-level help renders the 7 plan menu groups in correct order', () => {
   assert.ok(!stdout.includes('  xmemo discovery show\n'), 'discovery alias should not be listed as primary');
 });
 
-test('writeHelpJson lists 20 registered commands matching menu groups', () => {
+test('writeHelpJson lists 21 registered commands matching menu groups', () => {
   let stdout = '';
   writeHelpJson({ stdout: { write: (chunk) => { stdout += chunk; } } });
   const parsed = JSON.parse(stdout);
@@ -79,6 +79,7 @@ test('writeHelpJson lists 20 registered commands matching menu groups', () => {
     'skill',
     'plugin',
     'memory',
+    'project',
     'context',
     'knowledge',
     'dream',

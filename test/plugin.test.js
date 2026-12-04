@@ -414,7 +414,7 @@ test('plugin install: native-cli dry-run and consent prompting', async () => {
   assert.deepEqual(getSpawnedYes()[0].args, [
     'plugins',
     'install',
-    'clawhub:@xmemo/openclaw-memory@1.0.18'
+    'clawhub:@xmemo/openclaw-memory@1.1.1'
   ]);
   // Verify token scrub
   const childEnv = getSpawnedYes()[0].opts.env;
@@ -682,7 +682,7 @@ test('setup client integration: prints Plugin available when registry links plug
   const codeOpenClaw = await run(['setup', 'openclaw', '--dry-run'], ioOpenClaw);
   assert.equal(codeOpenClaw, 0);
   const outOpenClaw = getStdoutOpenClaw();
-  assert.match(outOpenClaw, /Plugin: clawhub:@xmemo\/openclaw-memory@1\.0\.18/);
+  assert.match(outOpenClaw, /Plugin: clawhub:@xmemo\/openclaw-memory@1\.1\.1/);
   assert.doesNotMatch(outOpenClaw, /Plugin available: xmemo plugin install openclaw/);
 });
 
@@ -772,7 +772,7 @@ test('plugin install: hermes selects hermes CLI route when available, pip fallba
       return child;
     }
     return {
-      stdout: Readable.from(['Successfully installed hermes-xmemo-1.1.3\n']),
+      stdout: Readable.from(['Successfully installed hermes-xmemo-1.2.1\n']),
       stderr: Readable.from(['']),
       on: (ev, cb) => { if (ev === 'close') setTimeout(() => cb(0), 1); }
     };
@@ -784,7 +784,7 @@ test('plugin install: hermes selects hermes CLI route when available, pip fallba
   assert.equal(codeAbsent, 0);
   assert.match(getStdoutAbsent(), /Route: pip fallback \(hermes binary not found on PATH\)/);
   assert.match(getStdoutAbsent(), /Hermes XMemo Memory Provider installed successfully via pip fallback/);
-  assert.deepEqual(pipCalls[1].args.slice(0, 4), ['-m', 'pip', 'install', 'hermes-xmemo==1.1.3']);
+  assert.deepEqual(pipCalls[1].args.slice(0, 4), ['-m', 'pip', 'install', 'hermes-xmemo==1.2.1']);
 });
 
 test('plugin install: deepseek-dsh requires --profile and constructs correct dsh argv', async () => {

@@ -45,6 +45,11 @@ import {
 } from '../config/profile.js';
 import { startStdioServer } from '../mcp/stdio-server.js';
 
+const TEMPLATE_ONLY_MCP_CLIENTS = new Map([
+  ['chatgpt', { label: 'ChatGPT / OpenAI Apps SDK', supportsAuthMode: ['oauth'] }],
+  ['autonomous-agent', { label: 'Autonomous agent / headless MCP runner', supportsAuthMode: ['oauth', 'key'] }]
+]);
+
 export const resolveMcpClientTarget = resolveClientAlias;
 
 export function writeMcpHelp(io, subcommand) {
@@ -77,7 +82,8 @@ export function writeMcpHelp(io, subcommand) {
     return 0;
   }
   const defaultProfileClient = supportedProfileClientIds()[0];
-  const authModeClient = CLIENT_REGISTRY.find((c) => c.mcp?.supportsAuthMode);
+  const authModeClient = CLIENT_REGISTRY.find((c) => c.mcp?.supportsAuthMode?.[0] === 'oauth')
+    ?? CLIENT_REGISTRY.find((c) => c.mcp?.supportsAuthMode);
   if (subcommand === 'profile') {
     writeLine(io.stdout, 'MCP profile command:');
     writeLine(io.stdout, `  ${COMMAND_NAME} mcp profile ${defaultProfileClient} [--json]`);
@@ -160,20 +166,21 @@ export async function mcpCommand(args, io) {
   if (subcommand === 'config') {
     const rawClientId = optionValue(args, '--client') ?? firstPositionalAfterSub ?? 'generic';
     const clientId = resolveClientAlias(rawClientId);
-    if (clientId !== 'generic' && !MCP_CLIENTS.has(clientId)) {
-      throw new UsageError(`Unsupported MCP client: ${rawClientId}. Supported clients: ${supportedMcpClientIds().join(', ')}.`);
+    const templateOnlyMeta = TEMPLATE_ONLY_MCP_CLIENTS.get(clientId);
+    if (clientId !== 'generic' && !MCP_CLIENTS.has(clientId) && !templateOnlyMeta) {
+      throw new UsageError(`Unsupported MCP client: ${rawClientId}. Supported clients: ${[...supportedMcpClientIds(), ...TEMPLATE_ONLY_MCP_CLIENTS.keys()].join(', ')}.`);
     }
     const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
     const mcpUrl = endpointUrl(baseUrl, '/mcp');
     const targetClient = getClient(clientId) || MCP_CLIENTS.get(clientId);
     const auth = optionValue(args, '--auth');
-    const supportedModes = targetClient?.mcp?.supportsAuthMode;
+    const supportedModes = targetClient?.mcp?.supportsAuthMode ?? templateOnlyMeta?.supportsAuthMode;
     if (auth && (!Array.isArray(supportedModes) || !supportedModes.includes(auth))) {
-      const supportedSummary = CLIENT_REGISTRY
-        .filter((c) => Array.isArray(c.mcp?.supportsAuthMode))
-        .map((c) => `${c.id} (${c.mcp.supportsAuthMode.join('|')})`)
-        .join(', ');
-      throw new UsageError(`--auth ${auth} is not supported for ${targetClient?.label ?? rawClientId}. Supported --auth modes: ${supportedSummary}.`);
+      const supportedSummary = [
+        ...CLIENT_REGISTRY.filter((c) => Array.isArray(c.mcp?.supportsAuthMode)).map((c) => `${c.id} (${c.mcp.supportsAuthMode.join('|')})`),
+        ...[...TEMPLATE_ONLY_MCP_CLIENTS.entries()].map(([id, meta]) => `${id} (${meta.supportsAuthMode.join('|')})`)
+      ].join(', ');
+      throw new UsageError(`--auth ${auth} is not supported for ${targetClient?.label ?? templateOnlyMeta?.label ?? rawClientId}. Supported --auth modes: ${supportedSummary}.`);
     }
     const isCopilotOAuth = targetClient?.mcp?.configKind === 'local-proxy' && auth === 'oauth';
     const useLocalProxy = targetClient?.mcp?.configKind === 'local-proxy' && !isCopilotOAuth && !hasFlag(args, '--remote-env');
@@ -354,7 +361,8 @@ export async function mcpCommand(args, io) {
       }, null, 2));
       return 0;
     }
-    const oauthClient = isCopilotOAuth || (usesClientOAuth(target) && auth !== 'key');
+    const isOAuthModeOverride = auth === 'oauth' && Boolean(client.mcp?.supportsAuthMode?.includes('oauth')) && client.configKind !== 'local-proxy';
+    const oauthClient = isCopilotOAuth || isOAuthModeOverride || (usesClientOAuth(target) && auth !== 'key');
     writeLine(io.stdout, JSON.stringify({
       client: target,
       label: client.label,
@@ -374,6 +382,9 @@ export async function mcpCommand(args, io) {
     return 0;
   }
 
+  const isOAuthModeOverride = auth === 'oauth' && Boolean(client.mcp?.supportsAuthMode?.includes('oauth')) && client.configKind !== 'local-proxy';
+  const omitHeaders = Boolean(client.mcp?.omitIdentityHeaders) || (auth === 'oauth' && Boolean(client.mcp?.omitIdentityHeadersOnOAuth));
+
   if (willWrite) {
     writeLine(io.stdout, `Updated ${client.label} MCP config: ${configPath}`);
     if (isLocalProxy) {
@@ -381,13 +392,13 @@ export async function mcpCommand(args, io) {
       writeLine(io.stdout, `Next: keep \`${COMMAND_NAME} mcp proxy --port ${proxyPort}\` running while you use ${client.label}.`);
       return 0;
     }
-    if (isCopilotOAuth || (usesClientOAuth(target) && auth !== 'key')) {
+    if (isCopilotOAuth || isOAuthModeOverride || (usesClientOAuth(target) && auth !== 'key')) {
       writeLine(io.stdout, `Token value was not written. ${client.label} will complete MCP OAuth on first use.`);
     } else {
       writeLine(io.stdout, `Token value was not written. ${client.label} will read ${TOKEN_ENV_VAR} from the environment.`);
     }
     writeCredentialHint(io, client, mcpUrl);
-    if (!isCopilotOAuth) {
+    if (!isCopilotOAuth && !omitHeaders) {
       writeLine(io.stdout, `Agent instance ID stored outside git: ${identity.path}`);
     }
     if (typeof client.mcp?.writeNextSteps === 'function') {
@@ -413,13 +424,15 @@ export async function mcpCommand(args, io) {
     writeLine(io.stdout, '');
     writeLine(io.stdout, typeof snippet === 'string' ? snippet.trimEnd() : JSON.stringify(snippet, null, 2));
     writeLine(io.stdout, '');
-    if ((usesClientOAuth(target) && auth !== 'key')) {
+    if (isOAuthModeOverride || (usesClientOAuth(target) && auth !== 'key')) {
       writeLine(io.stdout, `Restart ${client.label} and complete its MCP OAuth flow. No token value is included here.`);
     } else {
       writeLine(io.stdout, `Set ${TOKEN_ENV_VAR} in your user environment or secret manager. The token value is not included here.`);
     }
     writeCredentialHint(io, client, mcpUrl);
-    writeLine(io.stdout, `${AGENT_INSTANCE_ENV_VAR} must be stable per local ${client.label} install; run ${COMMAND_NAME} mcp add ${target} --write to generate it automatically.`);
+    if (!omitHeaders) {
+      writeLine(io.stdout, `${AGENT_INSTANCE_ENV_VAR} must be stable per local ${client.label} install; run ${COMMAND_NAME} mcp add ${target} --write to generate it automatically.`);
+    }
     return 0;
   }
 

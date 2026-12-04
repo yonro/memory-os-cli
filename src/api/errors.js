@@ -6,6 +6,7 @@ import {
   COMMERCIAL_QUOTA_CODES,
   COMMERCIAL_TRANSIENT_409_CODES,
   COMMERCIAL_TRANSIENT_RATE_CODES,
+  AUTH_BOUNDARY_CODES,
   commercialRefusalDefaultMessage
 } from '../shared/refusal-codes.js';
 
@@ -160,15 +161,27 @@ export function formatErrorDetail(detail) {
   return String(detail);
 }
 
-export function classifyHttpFailure(status, payload) {
+export function classifyHttpFailure(status, payload, headers = null) {
   const serviceError = payload?.error;
   const detail = payload?.detail;
   const detailObj = typeof detail === 'object' && detail !== null && !Array.isArray(detail) ? detail : null;
-  const serviceCode = typeof serviceError === 'object' && serviceError !== null && !Array.isArray(serviceError)
+  const headerErrorCode = typeof headers?.get === 'function' ? headers.get('x-error-code') : null;
+  const headerRequestId = typeof headers?.get === 'function' ? headers.get('x-request-id') : null;
+  const rawServiceCode = typeof serviceError === 'object' && serviceError !== null && !Array.isArray(serviceError)
     ? serviceError.code ?? serviceError.error_code ?? null
     : detailObj
       ? detailObj.code ?? detailObj.error_code ?? null
-      : typeof payload?.code === 'string' ? payload.code : null;
+      : typeof payload?.code === 'string'
+        ? payload.code
+        : typeof headerErrorCode === 'string' && headerErrorCode.trim()
+          ? headerErrorCode.trim()
+          : null;
+  const serviceCode = typeof rawServiceCode === 'string' ? rawServiceCode.trim() : rawServiceCode;
+  const requestId = typeof payload?.request_id === 'string' && payload.request_id.trim()
+    ? payload.request_id.trim()
+    : typeof headerRequestId === 'string' && headerRequestId.trim()
+      ? headerRequestId.trim()
+      : null;
   const denialReason = typeof detailObj?.reason === 'string'
     ? detailObj.reason
     : typeof payload?.reason === 'string' ? payload.reason : null;
@@ -180,12 +193,13 @@ export function classifyHttpFailure(status, payload) {
     : serviceError?.message
       ?? (detail !== undefined && detail !== null ? formatErrorDetail(detail) : null)
       ?? payload?.message
+      ?? payload?.title
       ?? `HTTP ${status}`;
   const message = typeof rawMessage === 'string' && rawMessage.trim() ? rawMessage : `HTTP ${status}`;
   const scopeText = `${serviceCode ?? ''} ${message}`.toLowerCase();
   const code = status === 401 ? 'AUTH_REQUIRED'
-    : status === 403 ? 'PERMISSION_DENIED'
-      : status === 404 ? 'NOT_FOUND'
+    : (status === 403 || status === 428) ? 'PERMISSION_DENIED'
+      : (status === 404 || status === 410) ? 'NOT_FOUND'
         : status === 409 ? 'CONFLICT'
           : status === 422 ? 'VALIDATION_ERROR'
             : status === 429 ? 'RATE_LIMITED'
@@ -198,12 +212,16 @@ export function classifyHttpFailure(status, payload) {
   if (status === 401) {
     retryable = false;
     nextAction = 'Log in or re-authenticate and retry.';
-  } else if (status === 403) {
+  } else if (status === 403 || status === 428) {
     retryable = false;
-    if (/knowledge.*scope|scope.*knowledge|knowledge_scope_required/.test(scopeText)) {
+    if (AUTH_BOUNDARY_CODES.has(serviceCode)) {
+      nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Check token audience, workspace binding, and account permissions.';
+    } else if (/knowledge.*scope|scope.*knowledge|knowledge_scope_required/.test(scopeText)) {
       nextAction = `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`;
     } else if (/restore.*scope|scope.*restore|memory:restore|restore_scope_required/.test(scopeText)) {
       nextAction = `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`;
+    } else if (/delete.*scope|scope.*delete|memory:delete/.test(scopeText)) {
+      nextAction = 'xmemo account login --scopes memory:read,memory:write,memory:delete,memory:restore';
     } else if (/document|memory.*scope|scope.*memory/.test(scopeText)) {
       nextAction = 'xmemo account login --scopes knowledge:write,memory:write';
     } else if (serviceCode === 'byodb_plan_required_for_write' || serviceCode === 'byodb_managed_service_stopped') {
@@ -217,27 +235,34 @@ export function classifyHttpFailure(status, payload) {
     } else {
       nextAction = 'Check authorized scopes, account roles, and team workspace.';
     }
-  } else if (status === 404) {
+  } else if (status === 404 || status === 410) {
     retryable = false;
-    nextAction = 'Check resource ID and service contract.';
+    nextAction = (status === 410 || serviceCode === 'endpoint_retired')
+      ? 'This service endpoint has been retired. Update @xmemo/client to the latest version.'
+      : 'Check resource ID and service contract.';
   } else if (status === 409) {
     if (SCHEMA_PREREQUISITE_CODES.has(serviceCode)) {
       retryable = false;
       nextAction = 'Apply pending BYODB schema migrations before retrying this operation.';
     } else if (CAPACITY_CONFLICT_CODES.has(serviceCode) || denialReason === 'quota_exhausted') {
       retryable = false;
-      nextAction = 'Free capacity or disconnect unused agent connections in the XMemo Console (/me), or upgrade your plan before retrying.';
+      nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Free capacity or disconnect unused agent connections in the XMemo Console (/me), or upgrade your plan before retrying.';
     } else if (TRANSIENT_INVENTORY_CODES.has(serviceCode) || detailRetryable === true) {
       retryable = true;
       nextAction = 'Inventory state is reconciling; retry shortly.';
+    } else if (serviceCode === 'version_conflict') {
+      retryable = false;
+      nextAction = 'Concurrent edit detected (ETag / expected_version mismatch). Reload the latest version before resubmitting.';
     } else {
       retryable = false;
       nextAction = 'Reload the latest resource before resubmitting.';
     }
   } else if (status === 429) {
-    if (QUOTA_429_CODES.has(serviceCode) || denialReason === 'quota_exhausted' || detailRetryable === false) {
+    if (QUOTA_429_CODES.has(serviceCode) || CAPACITY_CONFLICT_CODES.has(serviceCode) || denialReason === 'quota_exhausted' || detailRetryable === false) {
       retryable = false;
-      nextAction = 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).';
+      nextAction = serviceCode === 'connection_limit_exceeded'
+        ? (commercialRefusalDefaultMessage(serviceCode) ?? 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).')
+        : 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).';
     } else if (COMMERCIAL_TRANSIENT_RATE_CODES.has(serviceCode)) {
       retryable = true;
       nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Retry later; write requests will not automatically replay.';
@@ -257,6 +282,7 @@ export function classifyHttpFailure(status, payload) {
     message: String(message),
     httpStatus: status,
     serviceCode,
+    ...(requestId ? { requestId } : {}),
     retryable,
     outcome: 'known-failure',
     nextAction
@@ -273,8 +299,8 @@ export function errorToExitCode(error) {
   if (error instanceof PartialCompletionError) return EXIT_CODES.PARTIAL;
   if (error instanceof ServiceClientError) {
     if (error.httpStatus === 401) return EXIT_CODES.UNAUTHENTICATED;
-    if (error.httpStatus === 403) return EXIT_CODES.FORBIDDEN;
-    if (error.httpStatus === 404) return EXIT_CODES.NOT_FOUND;
+    if (error.httpStatus === 403 || error.httpStatus === 428) return EXIT_CODES.FORBIDDEN;
+    if (error.httpStatus === 404 || error.httpStatus === 410) return EXIT_CODES.NOT_FOUND;
     if (error.httpStatus === 409) return EXIT_CODES.CONFLICT;
     if (error.code === 'SKILL_EXECUTION_FAILED' || error.code === 'DREAM_RUN_FAILED') return EXIT_CODES.REMOTE_FAILURE;
     if (error.outcome === 'partial') return EXIT_CODES.PARTIAL;
