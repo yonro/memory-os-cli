@@ -3,6 +3,7 @@ import {
   COMMAND_NAME
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
+import { redactUrlEcho } from '../shared/origin-guard.js';
 
 export async function verifyTokenWithMcp(baseUrl, token, timeoutMs, io) {
   const url = endpointUrl(baseUrl, '/mcp');
@@ -212,7 +213,7 @@ export function normalizeBaseUrl(input) {
     if (error instanceof UsageError) {
       throw error;
     }
-    throw new UsageError(`Invalid URL: ${input}`);
+    throw new UsageError(`Invalid URL: ${redactUrlEcho(input)}`);
   }
 }
 

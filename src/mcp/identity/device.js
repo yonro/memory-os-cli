@@ -78,6 +78,25 @@ export function agentInstanceIdentityPath(env) {
   return deviceInstanceIdentityPath(env);
 }
 
+export async function peekAgentIdentity(clientId, env) {
+  const targetClientId = identityClientId(clientId);
+  const configuredInstanceId = env?.[AGENT_INSTANCE_ENV_VAR];
+  if (configuredInstanceId) {
+    validateAgentInstanceId(configuredInstanceId, AGENT_INSTANCE_ENV_VAR);
+    return {
+      agentId: targetClientId,
+      agentInstanceId: configuredInstanceId,
+      path: `${AGENT_INSTANCE_ENV_VAR} environment variable`
+    };
+  }
+  const identityPath = deviceInstanceIdentityPath(env);
+  const existing = await readDeviceInstanceIdentity(identityPath);
+  if (existing) {
+    return { agentId: targetClientId, agentInstanceId: existing, path: identityPath };
+  }
+  return envReferenceIdentity(clientId);
+}
+
 export function envReferenceIdentity(clientId) {
   const targetClientId = identityClientId(clientId);
   return {

@@ -165,7 +165,7 @@ export async function mcpCommand(args, io) {
 
   if (subcommand === 'config') {
     const rawClientId = optionValue(args, '--client') ?? firstPositionalAfterSub ?? 'generic';
-    const clientId = resolveClientAlias(rawClientId);
+    const clientId = resolveClientAlias(String(rawClientId).trim().toLowerCase());
     const templateOnlyMeta = TEMPLATE_ONLY_MCP_CLIENTS.get(clientId);
     if (clientId !== 'generic' && !MCP_CLIENTS.has(clientId) && !templateOnlyMeta) {
       throw new UsageError(`Unsupported MCP client: ${rawClientId}. Supported clients: ${[...supportedMcpClientIds(), ...TEMPLATE_ONLY_MCP_CLIENTS.keys()].join(', ')}.`);
@@ -260,7 +260,7 @@ export async function mcpCommand(args, io) {
       throw new UsageError(`Unsupported MCP client: ${rawTarget ?? 'missing'}. Supported clients: ${supportedMcpClientIds().join(', ')}.`);
     }
     const configPath = optionValue(args, '--config') ?? (typeof client.mcp.defaultConfigPath === 'function' ? client.mcp.defaultConfigPath(io.env) : null);
-    const result = await client.mcp.removeConfig(configPath, { preview: hasFlag(args, '--dry-run') });
+    const result = await client.mcp.removeConfig(configPath, { preview: hasFlag(args, '--dry-run') || hasFlag(args, '--preview') });
     if (hasFlag(args, '--json')) {
       writeLine(io.stdout, JSON.stringify(result, null, 2));
     } else {
@@ -330,8 +330,10 @@ export async function mcpCommand(args, io) {
   const proxyUrl = `http://${DEFAULT_PROXY_HOST}:${proxyPort}/mcp`;
   const targetUrl = isLocalProxy ? proxyUrl : mcpUrl;
 
-  const willWrite = hasFlag(args, '--write');
-  const identity = willWrite ? await agentIdentity(target, io.env) : envReferenceIdentity(target);
+  const isDryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
+  const willWrite = !isDryRun && hasFlag(args, '--write');
+  const omitHeaders = Boolean(client.mcp?.omitIdentityHeaders) || (auth === 'oauth' && Boolean(client.mcp?.omitIdentityHeadersOnOAuth)) || isCopilotOAuth;
+  const identity = (willWrite && !omitHeaders) ? await agentIdentity(target, io.env) : envReferenceIdentity(target);
   if (willWrite) {
     if (typeof client.writeConfig === 'function') {
       await client.writeConfig(configPath, targetUrl, identity, { auth, force: hasFlag(args, '--force') });
@@ -363,6 +365,7 @@ export async function mcpCommand(args, io) {
     }
     const isOAuthModeOverride = auth === 'oauth' && Boolean(client.mcp?.supportsAuthMode?.includes('oauth')) && client.configKind !== 'local-proxy';
     const oauthClient = isCopilotOAuth || isOAuthModeOverride || (usesClientOAuth(target) && auth !== 'key');
+    const baseAuth = client.mcp?.authentication ?? client.authentication ?? 'env-bearer';
     writeLine(io.stdout, JSON.stringify({
       client: target,
       label: client.label,
@@ -371,10 +374,10 @@ export async function mcpCommand(args, io) {
       serverName: MCP_SERVER_NAME,
       url: mcpUrl,
       tokenEnvVar: oauthClient ? null : TOKEN_ENV_VAR,
-      authentication: oauthClient ? 'oauth' : 'env-bearer',
+      authentication: oauthClient ? 'oauth' : (baseAuth === 'oauth' ? 'env-bearer' : baseAuth),
       agentId: identity.agentId,
-      agentInstanceId: identity.agentInstanceId,
-      agentInstanceIdPath: identity.path,
+      agentInstanceId: omitHeaders ? null : identity.agentInstanceId,
+      agentInstanceIdPath: omitHeaders ? null : identity.path,
       agentInstanceGeneration: agentInstanceGenerationPolicy(target, { mcpClients: MCP_CLIENTS }),
       writesTokenValue: false,
       written: willWrite
@@ -383,7 +386,6 @@ export async function mcpCommand(args, io) {
   }
 
   const isOAuthModeOverride = auth === 'oauth' && Boolean(client.mcp?.supportsAuthMode?.includes('oauth')) && client.configKind !== 'local-proxy';
-  const omitHeaders = Boolean(client.mcp?.omitIdentityHeaders) || (auth === 'oauth' && Boolean(client.mcp?.omitIdentityHeadersOnOAuth));
 
   if (willWrite) {
     writeLine(io.stdout, `Updated ${client.label} MCP config: ${configPath}`);

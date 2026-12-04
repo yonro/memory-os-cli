@@ -144,7 +144,8 @@ export async function handleMemory(ctx) {
 
       const fullContent = record.content;
       const totalLength = fullContent.length;
-      const offset = flags.offset !== undefined ? Number(flags.offset) : 0;
+      const hasOffset = flags.offset !== undefined && flags.offset !== null;
+      const offset = hasOffset ? Number(flags.offset) : 0;
       const hasLimit = flags.limit !== undefined && flags.limit !== null;
       const limit = hasLimit ? Number(flags.limit) : totalLength;
       const slicedContent = fullContent.slice(offset, offset + limit);
@@ -154,8 +155,13 @@ export async function handleMemory(ctx) {
         id: record.id || record.memory_id || flags.id,
         path: record.path || record.location || record.canonical_path || '',
         content: slicedContent,
-        version: record.version || record.updated_at || record.created_at || null,
+        version: record.version ?? record.updated_at ?? record.created_at ?? null,
         truncated,
+        ...((hasOffset || hasLimit) ? {
+          content_offset: offset,
+          content_total_chars: totalLength,
+          ...(offset + slicedContent.length < totalLength ? { next_offset: offset + slicedContent.length } : {}),
+        } : {}),
         ...(record.memory_type !== undefined ? { memory_type: record.memory_type } : {}),
         ...(record.bucket !== undefined ? { bucket: record.bucket } : {}),
         ...(record.scope !== undefined ? { scope: record.scope } : {}),
@@ -167,7 +173,7 @@ export async function handleMemory(ctx) {
         return flushJsonAndExit({ ok: true, ...projected }, EXIT_CODE.SUCCESS);
       }
 
-      console.log(`Memory: ${sanitizeTerminalText(projected.id)} | Path: ${sanitizeTerminalText(projected.path || '(unknown)')} | Version: ${sanitizeTerminalText(projected.version || '(unknown)')}${projected.truncated ? ' [truncated]' : ''}`);
+      console.log(`Memory: ${sanitizeTerminalText(projected.id)} | Path: ${sanitizeTerminalText(projected.path || '(unknown)')} | Version: ${sanitizeTerminalText(projected.version ?? '(unknown)')}${projected.truncated ? ' [truncated]' : ''}`);
       console.log(`Content: ${options.compact ? formatMemoryContent(projected.content, true) : sanitizeTerminalText(projected.content)}`);
       process.exit(EXIT_CODE.SUCCESS);
     } catch (e) {
@@ -180,9 +186,11 @@ export async function handleMemory(ctx) {
     try {
       const useFilteredReadEndpoint = command !== 'remember'
         && RECALL_SEARCH_TIME_FILTER_KEYS.some((key) => flags[key] !== undefined);
+      const { 'expand-documents': _ed1, expand_documents: _ed2, ...opArgs } = flags;
+      void _ed1; void _ed2;
       let endpoint = REST_ROUTES.skillOperations;
       let method = 'POST';
-      let body = { operation: command, arguments: flags };
+      let body = { operation: command, arguments: opArgs };
       if (useFilteredReadEndpoint) {
         const params = new URLSearchParams();
         for (const key of RECALL_SEARCH_QUERY_KEYS) {

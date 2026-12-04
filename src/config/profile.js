@@ -410,25 +410,29 @@ export async function profileInstallResult(clientId, targetPath, options = {}) {
   }
   const resolvedTarget = path.resolve(targetPath);
   const existing = await readTextIfExists(resolvedTarget);
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
   const sections = findAllProfileSections(existing);
   const block = profileBlock(clientId);
+  const formattedBlock = eol === '\r\n' ? block.replace(/\r?\n/g, '\r\n') : block;
   let nextText;
 
   if (sections.length > 0) {
-    nextText = existing.slice(0, sections[0].start) + block;
+    nextText = existing.slice(0, sections[0].start) + formattedBlock;
     for (let i = 0; i < sections.length - 1; i++) {
       nextText += existing.slice(sections[i].end, sections[i + 1].start);
     }
     nextText += existing.slice(sections[sections.length - 1].end);
-    nextText = nextText.replace(/\n{3,}/g, '\n\n');
+    nextText = nextText.replace(/(?:\r?\n){3,}/g, `${eol}${eol}`);
     if (!nextText.endsWith('\n') && nextText.length > 0) {
-      nextText += '\n';
+      nextText += eol;
     }
   } else if (existing.trim().length === 0) {
-    nextText = block;
+    nextText = formattedBlock;
   } else {
-    const separator = existing.endsWith('\n') ? (existing.endsWith('\n\n') ? '' : '\n') : '\n\n';
-    nextText = `${existing}${separator}${block}`;
+    const endsWithSingle = existing.endsWith('\n');
+    const endsWithDouble = existing.endsWith('\r\n\r\n') || existing.endsWith('\n\n');
+    const separator = endsWithSingle ? (endsWithDouble ? '' : eol) : `${eol}${eol}`;
+    nextText = `${existing}${separator}${formattedBlock}`;
   }
 
   const isNewFile = existing.trim().length === 0;
@@ -526,16 +530,17 @@ export async function profileUninstallResult(clientId, targetPath, options = {})
   let changed = false;
 
   if (sections.length > 0) {
+    const eol = existing.includes('\r\n') ? '\r\n' : '\n';
     let nextText = existing.slice(0, sections[0].start);
     for (let i = 0; i < sections.length - 1; i++) {
       nextText += existing.slice(sections[i].end, sections[i + 1].start);
     }
     nextText += existing.slice(sections[sections.length - 1].end);
-    nextText = nextText.replace(/\n{3,}/g, '\n\n');
+    nextText = nextText.replace(/(?:\r?\n){3,}/g, `${eol}${eol}`);
     if (nextText.trim().length === 0) {
       nextText = '';
     } else if (!nextText.endsWith('\n')) {
-      nextText = `${nextText}\n`;
+      nextText = `${nextText}${eol}`;
     }
     changed = nextText !== existing;
     if (write && changed) {

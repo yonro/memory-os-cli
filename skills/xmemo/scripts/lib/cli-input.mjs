@@ -76,7 +76,12 @@ export function parseArgs(args) {
         else flags.confirm = true;
       } else if (key === 'base-url' || key === 'timeout-ms') {
         const p = readOptionValue(args, i, key, inline);
-        options[key === 'base-url' ? 'baseUrl' : 'timeoutMs'] = p.value;
+        if (key === 'base-url') {
+          options.baseUrl = p.value;
+          options.explicitBaseUrl = true;
+        } else {
+          options.timeoutMs = p.value;
+        }
         i = p.index;
       } else {
         const p = readOptionValue(args, i, key, inline);
@@ -177,6 +182,7 @@ export function validateCommandInput(command, sub, pos, options, flags) {
   if (flags.threshold !== undefined) {
     const t = parseDec(flags.threshold);
     if (!Number.isFinite(t) || t < 0 || t > 1) throw new Error('--threshold must be a number between 0 and 1.');
+    flags.threshold = t;
   }
   if (flags.amount !== undefined) {
     const s = String(flags.amount).trim();

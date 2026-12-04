@@ -3,11 +3,11 @@ import {
   exitCodeForError,
   REST_ROUTES,
 } from '../lib/core.mjs';
+import { flushJsonAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest,
   handleRestError,
   outputRestError,
-  safeJson,
   sanitizeTerminalText,
   formatMemoryContent,
   describeError,
@@ -52,12 +52,10 @@ export async function handleKnowledgeSearch(ctx) {
       : null;
 
     if (options.json) {
-      if (Array.isArray(data)) {
-        console.log(safeJson({ ok: true, results, next_cursor: null, total: results.length }));
-      } else {
-        console.log(safeJson({ ok: true, ...data, results }));
-      }
-      process.exit(EXIT_CODE.SUCCESS);
+      const out = Array.isArray(data)
+        ? { ok: true, results, next_cursor: null, total: results.length }
+        : { ok: true, ...data, results };
+      return flushJsonAndExit(out, EXIT_CODE.SUCCESS);
     }
 
     if (results.length === 0) {

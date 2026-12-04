@@ -54,7 +54,7 @@ export function mcpConfigTemplate(clientId, mcpUrl, options = {}) {
               token_url: `${origin}/oauth/token`,
               resource: mcpUrl,
               protected_resource_metadata_url: `${origin}/.well-known/oauth-protected-resource`,
-              scopes: ['memory:read', 'memory:write']
+              scopes: ['memory:read', 'memory:write', 'knowledge:read']
             }
           }
         }
@@ -138,7 +138,7 @@ export function mcpConfigTemplate(clientId, mcpUrl, options = {}) {
               protected_resource_metadata_url: `${origin}/.well-known/oauth-protected-resource`,
               authorization_url: `${origin}/oauth/authorize`,
               token_url: `${origin}/oauth/token`,
-              scopes: ['memory:read', 'memory:write']
+              scopes: ['memory:read', 'memory:write', 'knowledge:read']
             }
           }
         }

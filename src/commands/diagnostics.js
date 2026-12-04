@@ -155,7 +155,7 @@ export async function doctorCommand(args, io) {
 
 async function serviceDoctor(args, io) {
   try {
-    assertKnownOptions(args, ['--services', '--team', '--json', '--base-url', '--url', '--timeout-ms', '--allow-legacy-credential']);
+    assertKnownOptions(args, ['--services', '--team', '--json', '--base-url', '--url', '--timeout-ms', '--deadline', '--allow-legacy-credential']);
     const requested = requestedServices(args);
     const context = await serviceContext(args, io);
     const teamId = optionValue(args, '--team');
@@ -296,16 +296,23 @@ export function isClientMcpConfigured(client, text) {
     try {
       const parsed = parseJsonConfig(text, 'mcp-config', { allowJsonc: true });
       if (parsed && typeof parsed === 'object') {
+        if (client.mcp?.rejectDualMcpServersKeys && parsed.mcp_servers && typeof parsed.mcp_servers === 'object' && parsed.mcpServers && typeof parsed.mcpServers === 'object') {
+          return false;
+        }
         const def = jsonMcpClientDefinition(client.id);
         const sectionName = def?.section ?? client.mcp?.section ?? 'mcpServers';
-        const section = parsed[sectionName] ?? parsed.mcpServers ?? parsed.servers;
+        const section = parsed[sectionName] ?? parsed.mcpServers ?? parsed.mcp_servers ?? parsed.servers;
         if (section && typeof section === 'object') {
           for (const name of names) {
             if (name in section) return true;
           }
         }
         if (Array.isArray(parsed.experimental?.modelContextProtocolServers)) {
-          if (parsed.experimental.modelContextProtocolServers.some((entry) => names.includes(entry?.name))) {
+          if (parsed.experimental.modelContextProtocolServers.some((entry) =>
+            names.includes(entry?.name)
+            || Boolean(entry?.transport?.headers?.['X-Memory-OS-Agent-ID'])
+            || (typeof entry?.transport?.url === 'string' && /\/mcp(?:\b|\/|$)/i.test(entry.transport.url))
+          )) {
             return true;
           }
         }

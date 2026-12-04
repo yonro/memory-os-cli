@@ -16,7 +16,7 @@ export function normalizeServiceBaseUrl(value, { ErrorCtor = Error, rejectQueryO
   try {
     url = new URL(value);
   } catch {
-    throw new ErrorCtor(`Invalid XMemo base URL: ${value}`);
+    throw new ErrorCtor(`Invalid XMemo base URL: ${redactUrlEcho(value)}`);
   }
   if (url.username || url.password) {
     throw new ErrorCtor('XMemo base URL must not contain embedded credentials.');
@@ -116,5 +116,20 @@ export function sanitizeSensitiveValue(value) {
   if (/oc-sent-[A-Za-z0-9._!-]+/i.test(sanitized)) {
     sanitized = sanitized.replace(/oc-sent-[A-Za-z0-9._!-]+/gi, '[REDACTED]');
   }
+  if (/\bmos_[A-Za-z0-9._-]{8,}/i.test(sanitized)) {
+    sanitized = sanitized.replace(/\bmos_[A-Za-z0-9._-]{8,}/gi, '[REDACTED]');
+  }
+  if (/\bBearer\s+[^\s"'>]+/i.test(sanitized)) {
+    sanitized = sanitized.replace(/\bBearer\s+[^\s"'>]+/gi, 'Bearer [REDACTED]');
+  }
+  sanitized = sanitized.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1[REDACTED]@');
   return sanitized;
+}
+
+export function redactUrlEcho(value) {
+  const str = sanitizeSensitiveValue(String(value ?? '')).replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(str) && str.length >= 24 && !/\s/.test(str)) {
+    return '[REDACTED]';
+  }
+  return str.slice(0, 120);
 }

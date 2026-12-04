@@ -229,7 +229,19 @@ export async function atomicWriteFile(filePath, content, { mode = 0o600, rejectS
   try {
     await fs.writeFile(tmpPath, content, { encoding: 'utf8', mode: targetMode, flag: 'wx' });
     await bestEffortChmod(tmpPath, targetMode);
-    await fs.rename(tmpPath, resolved);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fs.rename(tmpPath, resolved);
+        break;
+      } catch (renameErr) {
+        const transientWinLock = process.platform === 'win32'
+          && (renameErr?.code === 'EPERM' || renameErr?.code === 'EACCES' || renameErr?.code === 'EBUSY');
+        if (!transientWinLock || attempt >= 4) {
+          throw renameErr;
+        }
+        await sleep(15 * (2 ** attempt));
+      }
+    }
     await bestEffortChmod(resolved, targetMode);
   } catch (error) {
     await fs.rm(tmpPath, { force: true }).catch(() => {});

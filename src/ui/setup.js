@@ -44,6 +44,11 @@ export function normalizeSetupClientId(candidate, _mcpClients) {
 }
 
 export function clientSetupPlan(clientId, client, mcpUrl, env, identity, options = {}) {
+  const isOAuth = (usesClientOAuth(clientId) && options.auth !== 'key')
+    || (options.auth === 'oauth' && Array.isArray(client?.mcp?.supportsAuthMode) && client.mcp.supportsAuthMode.includes('oauth'));
+  const baseAuth = client?.mcp?.authentication ?? client?.authentication ?? 'env-bearer';
+  const omitHeaders = Boolean(client?.mcp?.omitIdentityHeaders)
+    || (options.auth === 'oauth' && Boolean(client?.mcp?.omitIdentityHeadersOnOAuth));
   return {
     id: clientId,
     label: client.label,
@@ -51,11 +56,11 @@ export function clientSetupPlan(clientId, client, mcpUrl, env, identity, options
     configPath: client.defaultConfigPath(env),
     serverName: MCP_SERVER_NAME,
     mcpUrl,
-    tokenEnvVar: usesClientOAuth(clientId) && options.auth !== 'key' ? null : TOKEN_ENV_VAR,
-    authentication: usesClientOAuth(clientId) && options.auth !== 'key' ? 'oauth' : 'env-bearer',
+    tokenEnvVar: isOAuth ? null : TOKEN_ENV_VAR,
+    authentication: isOAuth ? 'oauth' : (baseAuth === 'oauth' ? 'env-bearer' : baseAuth),
     agentId: identity.agentId,
-    agentInstanceId: identity.agentInstanceId,
-    agentInstanceIdPath: identity.path,
+    agentInstanceId: omitHeaders ? null : identity.agentInstanceId,
+    agentInstanceIdPath: omitHeaders ? null : identity.path,
     writesTokenValue: false,
     written: false,
     pluginId: client?.pluginId ?? null
@@ -331,7 +336,7 @@ export function writeSetupSummary(plan, io) {
         writeLine(io.stdout, '  1. Run `muse mcp login XMemo` in an external terminal to complete OAuth authorization.');
         writeLine(io.stdout, '  2. Restart Muse to load the new MCP configuration.');
         writeLine(io.stdout, '  Note: Run setup and login from an external terminal, not inside a Muse session (Muse sandboxes file edits).');
-      } else if (usesClientOAuth(cid) && plan.selectedClient.authentication !== 'env-bearer') {
+      } else if (plan.selectedClient.authentication === 'oauth' || (usesClientOAuth(cid) && plan.selectedClient.authentication !== 'env-bearer')) {
         writeLine(io.stdout, `💡 Next steps for ${plan.selectedClient.label}:`);
         writeLine(io.stdout, '  1. When the agent starts or first makes an XMemo tool call, a browser window will automatically pop up requesting OAuth authorization.');
         writeLine(io.stdout, '  2. Follow the page prompts to sign in and click "Authorize".');

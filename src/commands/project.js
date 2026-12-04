@@ -1,4 +1,4 @@
-import { hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
+import { encodePathSegment, hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
 import {
@@ -122,14 +122,14 @@ function writeProjectTodoHelp(io) {
   writeLine(io.stdout, 'Project TODO commands:');
   writeLine(io.stdout, '  xmemo project todo list <project-id> [--status <status>] [--team <id>] [--limit <1..100>] [--cursor <cursor>] [--json]');
   writeLine(io.stdout, '  xmemo project todo add <project-id> --content <text> [--priority <level>] [--assignee <agent-id>] [--due-at <iso>] [--idempotency-key <key>] [--json]');
-  writeLine(io.stdout, '  xmemo project todo update <project-id> <todo-id> --action <accept|assign|block|unblock|complete|cancel> [--assignee <id>] [--reason <text>] [--note <text>] [--idempotency-key <key>] [--json]');
+  writeLine(io.stdout, '  xmemo project todo update <project-id> <todo-id> --action <accept|assign|block|unblock|complete|cancel> [--assignee <id>] [--reason <text>] [--note <text>] [--team <id>] [--idempotency-key <key>] [--json]');
 }
 
 function writeProjectDecisionHelp(io) {
   writeLine(io.stdout, 'Project Decision commands:');
   writeLine(io.stdout, '  xmemo project decision list <project-id> [--status <status>] [--team <id>] [--limit <1..100>] [--cursor <cursor>] [--json]');
   writeLine(io.stdout, '  xmemo project decision add <project-id> --context <text> [--options <csv>] [--impact-level <level>] [--due-at <iso>] [--idempotency-key <key>] [--json]');
-  writeLine(io.stdout, '  xmemo project decision update <project-id> <decision-id> --action <resolve|supersede|reopen> [--resolution <text>] [--context <text>] [--options <csv>] [--impact-level <level>] [--resolution-note <text>] [--idempotency-key <key>] [--json]');
+  writeLine(io.stdout, '  xmemo project decision update <project-id> <decision-id> --action <resolve|supersede|reopen> [--resolution <text>] [--context <text>] [--options <csv>] [--impact-level <level>] [--resolution-note <text>] [--team <id>] [--idempotency-key <key>] [--json]');
 }
 
 const COMMON_FLAGS = ['--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json'];
@@ -143,6 +143,7 @@ async function validateProjectContext(args, io) {
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   const projectId = posProjectId ?? input?.project_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project context requires <project-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
   if (hasFlag(args, '--no-durable-context') && input?.include_durable_context !== undefined) {
     throw new UsageError('Cannot combine --no-durable-context with input.include_durable_context.');
   }
@@ -170,7 +171,7 @@ async function projectContext(args, io, context) {
   });
   return await context.client.request({
     method: 'POST',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/context`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/context`,
     body,
     sideEffect: false,
     retry: 'bounded'
@@ -186,6 +187,7 @@ async function validateProjectTodoList(args, io) {
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   const projectId = posProjectId ?? input?.project_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project todo list requires <project-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
   optionalInt(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 100);
 }
 
@@ -195,7 +197,7 @@ async function projectTodoList(args, io, context) {
   const projectId = (posProjectId ?? input?.project_id).trim();
   const response = await context.client.request({
     method: 'GET',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/todos`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/todos`,
     query: compact({
       status: optionValue(args, '--status') ?? input?.status,
       team_id: optionValue(args, '--team') ?? input?.team_id,
@@ -205,9 +207,15 @@ async function projectTodoList(args, io, context) {
     sideEffect: false,
     retry: 'bounded'
   });
-  const items = Array.isArray(response.data) ? response.data : (Array.isArray(response.data?.items) ? response.data.items : []);
+  const items = Array.isArray(response.data)
+    ? response.data
+    : Array.isArray(response.data?.items)
+      ? response.data.items
+      : Array.isArray(response.data?.todos)
+        ? response.data.todos
+        : [];
   return {
-    data: { project_id: projectId, todos: items, items, total: items.length },
+    data: { project_id: projectId, todos: items, items, total: response.data?.total ?? items.length },
     meta: { nextCursor: response.nextCursor ?? response.data?.next_cursor ?? null }
   };
 }
@@ -221,6 +229,7 @@ async function validateProjectTodoAdd(args, io) {
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   const projectId = posProjectId ?? input?.project_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project todo add requires <project-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
   const content = optionValue(args, '--content') ?? input?.content;
   if (typeof content !== 'string' || !content.trim()) throw new UsageError('project todo add requires non-empty --content.');
 }
@@ -245,7 +254,7 @@ async function projectTodoAdd(args, io, context) {
   });
   return await context.client.request({
     method: 'POST',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/todos`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/todos`,
     body,
     idempotencyKey,
     sideEffect: true
@@ -253,10 +262,10 @@ async function projectTodoAdd(args, io, context) {
 }
 
 async function validateProjectTodoUpdate(args, io) {
-  assertKnownOptions(args, ['--action', '--assignee', '--reason', '--note', '--idempotency-key', ...COMMON_FLAGS]);
+  assertKnownOptions(args, ['--action', '--assignee', '--reason', '--note', '--team', '--idempotency-key', ...COMMON_FLAGS]);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['project_id', 'todo_id', 'action', 'assignee_agent_id', 'reason', 'note', 'idempotency_key']);
-  rejectInputFlagConflicts(input, [['--action', 'action'], ['--assignee', 'assignee_agent_id'], ['--reason', 'reason'], ['--note', 'note'], ['--idempotency-key', 'idempotency_key']], args);
+  assertNoUnknownInputFields(input, ['project_id', 'todo_id', 'action', 'assignee_agent_id', 'reason', 'note', 'team_id', 'idempotency_key']);
+  rejectInputFlagConflicts(input, [['--action', 'action'], ['--assignee', 'assignee_agent_id'], ['--reason', 'reason'], ['--note', 'note'], ['--team', 'team_id'], ['--idempotency-key', 'idempotency_key']], args);
   const [posProjectId, posTodoId] = extractPositionals(args, 'project todo update', 2);
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   if (posTodoId && input?.todo_id !== undefined) throw new UsageError('TODO ID cannot be supplied both positionally and in --input.');
@@ -264,6 +273,8 @@ async function validateProjectTodoUpdate(args, io) {
   const todoId = posTodoId ?? input?.todo_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project todo update requires <project-id>.');
   if (typeof todoId !== 'string' || !todoId.trim()) throw new UsageError('project todo update requires <todo-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
+  encodePathSegment(todoId.trim(), 'todo ID');
   const action = String(optionValue(args, '--action') ?? input?.action ?? '').trim().toLowerCase();
   if (!TODO_ACTIONS.has(action)) {
     throw new UsageError(`project todo update requires --action <${[...TODO_ACTIONS].join('|')}>.`);
@@ -285,6 +296,7 @@ async function projectTodoUpdate(args, io, context) {
   const todoId = (posTodoId ?? input?.todo_id).trim();
   const action = String(optionValue(args, '--action') ?? input?.action).trim().toLowerCase();
   const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
   const assignee = optionValue(args, '--assignee') ?? input?.assignee_agent_id;
   const reason = optionValue(args, '--reason') ?? input?.reason;
   const note = optionValue(args, '--note') ?? input?.note;
@@ -297,7 +309,8 @@ async function projectTodoUpdate(args, io, context) {
 
   return await context.client.request({
     method: 'POST',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/todos/${encodeURIComponent(todoId)}/${encodeURIComponent(action)}`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/todos/${encodePathSegment(todoId, 'todo ID')}/${encodePathSegment(action, 'action')}`,
+    query: compact({ team_id: teamId }),
     ...(body !== undefined ? { body } : {}),
     idempotencyKey,
     sideEffect: true
@@ -313,6 +326,7 @@ async function validateProjectDecisionList(args, io) {
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   const projectId = posProjectId ?? input?.project_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project decision list requires <project-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
   optionalInt(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 100);
 }
 
@@ -322,7 +336,7 @@ async function projectDecisionList(args, io, context) {
   const projectId = (posProjectId ?? input?.project_id).trim();
   const response = await context.client.request({
     method: 'GET',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/decisions`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/decisions`,
     query: compact({
       status: optionValue(args, '--status') ?? input?.status,
       team_id: optionValue(args, '--team') ?? input?.team_id,
@@ -332,9 +346,15 @@ async function projectDecisionList(args, io, context) {
     sideEffect: false,
     retry: 'bounded'
   });
-  const items = Array.isArray(response.data) ? response.data : (Array.isArray(response.data?.items) ? response.data.items : []);
+  const items = Array.isArray(response.data)
+    ? response.data
+    : Array.isArray(response.data?.items)
+      ? response.data.items
+      : Array.isArray(response.data?.decisions)
+        ? response.data.decisions
+        : [];
   return {
-    data: { project_id: projectId, decisions: items, items, total: items.length },
+    data: { project_id: projectId, decisions: items, items, total: response.data?.total ?? items.length },
     meta: { nextCursor: response.nextCursor ?? response.data?.next_cursor ?? null }
   };
 }
@@ -348,6 +368,7 @@ async function validateProjectDecisionAdd(args, io) {
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   const projectId = posProjectId ?? input?.project_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project decision add requires <project-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
   const decisionCtx = optionValue(args, '--context') ?? input?.context;
   if (typeof decisionCtx !== 'string' || !decisionCtx.trim()) throw new UsageError('project decision add requires non-empty --context.');
   if (input?.options !== undefined && !Array.isArray(input.options)) throw new UsageError('input.options must be an array of strings.');
@@ -378,7 +399,7 @@ async function projectDecisionAdd(args, io, context) {
   });
   return await context.client.request({
     method: 'POST',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/decisions`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/decisions`,
     body,
     idempotencyKey,
     sideEffect: true
@@ -386,10 +407,10 @@ async function projectDecisionAdd(args, io, context) {
 }
 
 async function validateProjectDecisionUpdate(args, io) {
-  assertKnownOptions(args, ['--action', '--resolution', '--context', '--options', '--impact-level', '--resolution-note', '--idempotency-key', ...COMMON_FLAGS]);
+  assertKnownOptions(args, ['--action', '--resolution', '--context', '--options', '--impact-level', '--resolution-note', '--team', '--idempotency-key', ...COMMON_FLAGS]);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['project_id', 'decision_id', 'action', 'resolution', 'context', 'options', 'impact_level', 'proposed_by_agent_id', 'resolution_note', 'idempotency_key']);
-  rejectInputFlagConflicts(input, [['--action', 'action'], ['--resolution', 'resolution'], ['--context', 'context'], ['--options', 'options'], ['--impact-level', 'impact_level'], ['--resolution-note', 'resolution_note'], ['--idempotency-key', 'idempotency_key']], args);
+  assertNoUnknownInputFields(input, ['project_id', 'decision_id', 'action', 'resolution', 'context', 'options', 'impact_level', 'proposed_by_agent_id', 'resolution_note', 'team_id', 'idempotency_key']);
+  rejectInputFlagConflicts(input, [['--action', 'action'], ['--resolution', 'resolution'], ['--context', 'context'], ['--options', 'options'], ['--impact-level', 'impact_level'], ['--resolution-note', 'resolution_note'], ['--team', 'team_id'], ['--idempotency-key', 'idempotency_key']], args);
   const [posProjectId, posDecisionId] = extractPositionals(args, 'project decision update', 2);
   if (posProjectId && input?.project_id !== undefined) throw new UsageError('Project ID cannot be supplied both positionally and in --input.');
   if (posDecisionId && input?.decision_id !== undefined) throw new UsageError('Decision ID cannot be supplied both positionally and in --input.');
@@ -397,6 +418,8 @@ async function validateProjectDecisionUpdate(args, io) {
   const decisionId = posDecisionId ?? input?.decision_id;
   if (typeof projectId !== 'string' || !projectId.trim()) throw new UsageError('project decision update requires <project-id>.');
   if (typeof decisionId !== 'string' || !decisionId.trim()) throw new UsageError('project decision update requires <decision-id>.');
+  encodePathSegment(projectId.trim(), 'project ID');
+  encodePathSegment(decisionId.trim(), 'decision ID');
   const action = String(optionValue(args, '--action') ?? input?.action ?? '').trim().toLowerCase();
   if (!DECISION_ACTIONS.has(action)) {
     throw new UsageError(`project decision update requires --action <${[...DECISION_ACTIONS].join('|')}>.`);
@@ -419,6 +442,7 @@ async function projectDecisionUpdate(args, io, context) {
   const decisionId = (posDecisionId ?? input?.decision_id).trim();
   const action = String(optionValue(args, '--action') ?? input?.action).trim().toLowerCase();
   const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
+  const teamId = optionValue(args, '--team') ?? input?.team_id;
   const rawOptions = optionValue(args, '--options');
   const options = rawOptions !== null
     ? rawOptions.split(',').map((s) => s.trim()).filter(Boolean)
@@ -439,7 +463,8 @@ async function projectDecisionUpdate(args, io, context) {
 
   return await context.client.request({
     method: 'POST',
-    path: `/v1/projects/${encodeURIComponent(projectId)}/decisions/${encodeURIComponent(decisionId)}/${encodeURIComponent(action)}`,
+    path: `/v1/projects/${encodePathSegment(projectId, 'project ID')}/decisions/${encodePathSegment(decisionId, 'decision ID')}/${encodePathSegment(action, 'action')}`,
+    query: compact({ team_id: teamId }),
     ...(body !== undefined ? { body } : {}),
     idempotencyKey,
     sideEffect: true
@@ -453,7 +478,13 @@ async function runProject(command, args, io, handler, validate) {
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
     const data = response?.data ?? response;
+    const etag = response?.meta?.etag ?? response?.etag;
+    const requestId = response?.meta?.requestId ?? response?.requestId;
+    const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);
     const meta = {
+      ...(etag ? { etag } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(idempotencyReplayed ? { idempotencyReplayed } : {}),
       ...(response?.meta ?? {}),
       nextCursor: response?.meta?.nextCursor ?? response?.nextCursor ?? data?.next_cursor ?? null
     };

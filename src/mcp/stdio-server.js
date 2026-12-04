@@ -513,21 +513,29 @@ const STATIC_TOOL_REQUIRED = {
 };
 
 const READ_ONLY_STATIC_TOOLS = new Set([
+  'get_mcp_identity',
+  'recall',
   'search_memory',
   'read_memory',
   'recall_context',
   'memory_stats',
   'memory_overview',
   'memory_activity',
+  'explain_memory',
   'memory_relationships',
+  'list_ledger_transactions',
+  'get_monthly_ledger_summary',
   'open_ledger',
+  'list_memory_todos',
   'open_todo_board',
+  'list_memory_versions',
   'get_timeline',
   'get_project_context',
   'get_project_summary',
   'open_project_workspace',
   'search_knowledge',
-  'recall_cloud_skill'
+  'recall_cloud_skill',
+  'dream_view'
 ]);
 
 const MULTI_ACTION_STATIC_TOOLS = new Set([
@@ -1125,7 +1133,6 @@ async function handleInitialize(id, params, ctx) {
   let remoteResult = null;
   let remoteSessionId = null;
 
-  await ensureRemoteProbed(ctx);
   if (canAttemptRemote(ctx)) {
     const initParams = {
       protocolVersion: '2024-11-05',
@@ -1139,10 +1146,16 @@ async function handleInitialize(id, params, ctx) {
       { timeoutMs: 8000 }
     );
     if (remoteResponse && remoteResponse.result && !remoteResponse.error) {
+      ctx.probed = true;
       remoteResult = remoteResponse.result;
       remoteSessionId = remoteResponse._sessionId || null;
-    } else if (canAttemptRemote(ctx) && ctx.probeInitializeResult) {
-      remoteResult = ctx.probeInitializeResult;
+    } else if (canAttemptRemote(ctx)) {
+      ctx.probed = false;
+      await ensureRemoteProbed(ctx);
+      if (ctx.probeInitializeResult) {
+        remoteResult = ctx.probeInitializeResult;
+        remoteSessionId = ctx.sessionId || null;
+      }
     }
   }
 
@@ -1199,6 +1212,9 @@ async function handleToolsList(id, params, ctx) {
 }
 
 async function handleToolsCall(id, params, ctx) {
+  if (ctx.baseUrlError) {
+    return makeError(id, -32002, ctx.baseUrlError.message);
+  }
   if (!ctx.token) {
     return makeError(id, -32002,
       `Authentication required. Set the ${TOKEN_ENV_VAR} environment variable or run: xmemo login`
@@ -1316,6 +1332,7 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
       if (response.status === 404 && ctx.sessionId && request.method !== 'initialize') {
         // MCP Streamable HTTP session expired; clear sessionId so next call re-establishes
         ctx.sessionId = null;
+        ctx.probed = false;
       }
       if (response.status >= 500) {
         ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
@@ -1341,6 +1358,7 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
     clearTimeout(timer);
     if (requestKey !== null) {
       ctx.inFlightRequests.delete(requestKey);
+      ctx.cancelledRequests.delete(requestKey);
     }
   }
 }

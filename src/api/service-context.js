@@ -149,9 +149,15 @@ export async function serviceContext(args, io) {
     deviceLabel: io.env[DEVICE_LABEL_ENV_VAR]
   });
   const deadlineMs = optionValue(args, '--deadline') ? parseDurationMs(optionValue(args, '--deadline'), '--deadline') : undefined;
+  const deadlineEpochMs = deadlineMs === undefined ? undefined : Date.now() + deadlineMs;
   const deadlineClient = Object.freeze({
     ...client,
-    request: (request) => client.request({ ...request, ...(deadlineMs === undefined || request.deadlineMs !== undefined ? {} : { deadlineMs }) })
+    request: (request) => client.request({
+      ...request,
+      ...(deadlineEpochMs === undefined || request.deadlineMs !== undefined || request.deadlineEpochMs !== undefined
+        ? {}
+        : { deadlineEpochMs })
+    })
   });
   return { client: deadlineClient, baseUrl: client.baseUrl, token, tokenSource, signal: io.signal };
 }

@@ -13,12 +13,20 @@ export function normalizeMemoryPath(rawPath) {
   return p.toLowerCase();
 }
 
-export function matchesPathPrefix(itemPath, inputPrefix, exact = false) {
+export function matchesPathPrefix(itemPath, inputPrefix, exact = false, segmentBoundary = false) {
   if (typeof itemPath !== 'string') return false;
   if (!inputPrefix) return true;
-  if (exact) return itemPath.startsWith(inputPrefix);
+  if (exact) {
+    if (!segmentBoundary) return itemPath.startsWith(inputPrefix);
+    const cleanPrefix = inputPrefix.replace(/\/+$/gu, '');
+    return itemPath === cleanPrefix || itemPath.startsWith(`${cleanPrefix}/`);
+  }
   const normItem = normalizeMemoryPath(itemPath);
   const normPrefix = normalizeMemoryPath(inputPrefix);
+  if (!normPrefix) return true;
+  if (segmentBoundary) {
+    return normItem === normPrefix || normItem.startsWith(`${normPrefix}/`);
+  }
   return normItem.startsWith(normPrefix);
 }
 
@@ -93,9 +101,11 @@ export function unifyMemoryItem(item, { score = null } = {}) {
   // so that item.id is not conflated with memory_id.
   const memoryId = existingMemoryId ?? metadataMemoryId ?? null;
   const id = existingId ?? memoryId ?? null;
+  const { _originalContent: _discardOriginalContent, ...cleanItem } = item;
+  void _discardOriginalContent;
 
   return {
-    ...item,
+    ...cleanItem,
     id,
     memory_id: memoryId,
     path: item.path ?? item.memory_path ?? null,

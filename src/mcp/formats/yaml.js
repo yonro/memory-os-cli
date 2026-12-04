@@ -164,11 +164,16 @@ function removeFromLines(lines, names) {
         }
         existingNamesFound.push(matchedName);
         const start = index;
-        let end = index + 1;
-        for (; end < working.length; end += 1) {
-          const nextIndent = indentOfContent(working[end]);
+        let lastBodyEnd = index + 1;
+        for (let scan = index + 1; scan < working.length; scan += 1) {
+          const nextIndent = indentOfContent(working[scan]);
           if (nextIndent === null) continue;
           if (nextIndent <= serverBaseIndent) break;
+          lastBodyEnd = scan + 1;
+        }
+        let end = lastBodyEnd;
+        while (end < working.length && !working[end].trim()) {
+          end += 1;
         }
         working.splice(start, end - start);
         removed = true;

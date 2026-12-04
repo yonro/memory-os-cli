@@ -6,8 +6,9 @@ function Resolve-Target {
   $targetWarning = $null
   $resolvedDir = $null
 
+  $isWinPlatform = if ($null -ne $IsWindows) { [bool]$IsWindows } else { $env:OS -eq 'Windows_NT' -or [System.Environment]::OSVersion.Platform -eq 'Win32NT' }
   $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { (Get-Item -LiteralPath '~').FullName }
-  if (-not $IsWindows -and $env:HOME) { $homeDir = $env:HOME }
+  if (-not $isWinPlatform -and $env:HOME) { $homeDir = $env:HOME }
   $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $homeDir '.codex' }
   $claudeHome = Join-Path $homeDir '.claude'
 
@@ -96,10 +97,19 @@ if ($env:XMEMO_SKILL_RESOLVE_ONLY -eq '1') {
   exit 0
 }
 
-$fullTarget = [System.IO.Path]::GetFullPath($installDir)
-$rootPath = [System.IO.Path]::GetPathRoot($fullTarget)
-$cwdFull = [System.IO.Path]::GetFullPath((Get-Location).Path)
+$cwdFull = [System.IO.Path]::GetFullPath((Get-Location).ProviderPath)
 $homeFull = [System.IO.Path]::GetFullPath($targetInfo.HomeDir)
+$expandedInstallDir = if ($installDir -match '^~([/\\]|$)') {
+  Join-Path $targetInfo.HomeDir $installDir.Substring(1).TrimStart('/', '\')
+} else {
+  $installDir
+}
+$fullTarget = if ([System.IO.Path]::IsPathRooted($expandedInstallDir)) {
+  [System.IO.Path]::GetFullPath($expandedInstallDir)
+} else {
+  [System.IO.Path]::GetFullPath((Join-Path $cwdFull $expandedInstallDir))
+}
+$rootPath = [System.IO.Path]::GetPathRoot($fullTarget)
 $targetWithSep = $fullTarget.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
 $cwdWithSep = $cwdFull.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
 
@@ -179,7 +189,8 @@ try {
   }
   if (-not $downloaded) { throw 'Too many redirects.' }
 
-  $tarCmd = if (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) { 'tar.exe' } else { 'tar' }
+  $sysTar = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\tar.exe' } else { $null }
+  $tarCmd = if ($sysTar -and (Test-Path -LiteralPath $sysTar -PathType Leaf)) { $sysTar } elseif (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) { 'tar.exe' } else { 'tar' }
   $tarListing = @(& $tarCmd -tvf $archivePath)
   if ($LASTEXITCODE -ne 0) { throw 'Archive inspection failed.' }
   foreach ($line in $tarListing) {

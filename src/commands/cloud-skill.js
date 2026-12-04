@@ -1,4 +1,4 @@
-import { hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
+import { encodePathSegment, hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
 import { readAndValidateReceipt, createReadReceipt, prepareReadReceiptOut, writeReadReceipt } from '../api/read-receipt.js';
@@ -39,7 +39,7 @@ export async function cloudSkillCommand(args, io) {
 }
 
 async function addSkill(args, io, context) {
-  assertKnownOptions(args, ['--file', '--dir', '--name', '--slug', '--publish', '--yes', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--file', '--dir', '--name', '--slug', '--publish', '--yes', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['name', 'slug', 'team_id', 'publish']);
   rejectInputFlagConflicts(input, [['--name', 'name'], ['--slug', 'slug'], ['--team', 'team_id'], ['--publish', 'publish']], args);
@@ -63,15 +63,17 @@ async function addSkill(args, io, context) {
 }
 
 async function updateSkill(args, io, context) {
-  assertKnownOptions(args, ['--file', '--dir', '--from', '--publish', '--yes', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--file', '--dir', '--from', '--publish', '--yes', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['skill_id', 'from', 'team_id', 'publish']);
   rejectInputFlagConflicts(input, [['--from', 'from'], ['--team', 'team_id'], ['--publish', 'publish']], args);
   const positionalSkillId = positional(args);
   if (positionalSkillId && input?.skill_id !== undefined) throw new UsageError('Cloud Skill ID cannot be supplied both positionally and in --input.');
-  const skillId = positionalSkillId ?? input?.skill_id;
+  const rawSkillId = positionalSkillId ?? input?.skill_id;
   const fromPath = optionValue(args, '--from') ?? input?.from;
-  if (!skillId || !fromPath) throw new UsageError('cloud-skill update requires <skill-id> and --from <view.json>.');
+  if (typeof rawSkillId !== 'string' || !rawSkillId.trim() || !fromPath) throw new UsageError('cloud-skill update requires <skill-id> and --from <view.json>.');
+  const skillId = rawSkillId.trim();
+  encodePathSegment(skillId, 'skill ID');
   const publish = hasFlag(args, '--publish') || booleanInput(input, 'publish');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   const receipt = await readAndValidateReceipt(fromPath, { baseUrl: context.baseUrl, resource: `cloud-skill:${skillId}`, scope: teamId ?? 'personal' });
@@ -92,14 +94,14 @@ async function updateSkill(args, io, context) {
   });
   if (publish) await confirmRemoteAction(args, io, 'Publish these Cloud Skill changes?');
   const response = await context.client.request({
-    method: 'PUT', path: `/v1/skills/${encodeURIComponent(skillId)}/content`, body, sideEffect: true
+    method: 'PUT', path: `/v1/skills/${encodePathSegment(skillId, 'skill ID')}/content`, body, sideEffect: true
   });
   assertWriteReceipt(response.data);
   return { data: response.data, meta: { uploadManifest: files ? manifest(files) : null, warnings: files ? [`Uploaded ${files.included.length} validated file(s); omitted paths are preserved by the MOS-01 server contract.`] : [] } };
 }
 
 async function listSkills(args, io, context) {
-  assertKnownOptions(args, ['--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['team_id']);
   rejectInputFlagConflicts(input, [['--team', 'team_id']], args);
@@ -108,17 +110,19 @@ async function listSkills(args, io, context) {
 }
 
 async function showSkill(args, io, context) {
-  assertKnownOptions(args, ['--draft', '--team', '--receipt-out', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--draft', '--team', '--receipt-out', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['skill_id', 'draft', 'team_id']);
   rejectInputFlagConflicts(input, [['--draft', 'draft'], ['--team', 'team_id']], args);
   const positionalSkillId = positional(args);
   if (positionalSkillId && input?.skill_id !== undefined) throw new UsageError('Cloud Skill ID cannot be supplied both positionally and in --input.');
-  const skillId = positionalSkillId ?? input?.skill_id;
-  if (!skillId) throw new UsageError('cloud-skill show requires a skill ID.');
+  const rawSkillId = positionalSkillId ?? input?.skill_id;
+  if (typeof rawSkillId !== 'string' || !rawSkillId.trim()) throw new UsageError('cloud-skill show requires a skill ID.');
+  const skillId = rawSkillId.trim();
+  encodePathSegment(skillId, 'skill ID');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   let showDraft = hasFlag(args, '--draft') || booleanInput(input, 'draft');
-  const detail = await context.client.request({ method: 'GET', path: `/v1/skills/${encodeURIComponent(skillId)}`, query: compact({ team_id: teamId }), retry: 'bounded' });
+  const detail = await context.client.request({ method: 'GET', path: `/v1/skills/${encodePathSegment(skillId, 'skill ID')}`, query: compact({ team_id: teamId }), retry: 'bounded' });
   const publishedRevision = detail.data?.published_revision;
   const latestRevision = detail.data?.latest_revision;
   if (!showDraft && !publishedRevision?.revision_id) {
@@ -126,7 +130,7 @@ async function showSkill(args, io, context) {
   }
   const targetRevision = showDraft ? latestRevision?.revision_id : publishedRevision?.revision_id;
   if (!targetRevision) throw new ServiceClientError('Cloud Skill has no readable revision.', { code: 'INVALID_RESPONSE' });
-  const components = await context.client.request({ method: 'GET', path: `/v1/skills/${encodeURIComponent(skillId)}/components`, query: compact({ team_id: teamId, revision_id: targetRevision }), retry: 'bounded' });
+  const components = await context.client.request({ method: 'GET', path: `/v1/skills/${encodePathSegment(skillId, 'skill ID')}/components`, query: compact({ team_id: teamId, revision_id: targetRevision }), retry: 'bounded' });
   const displayedRevision = targetRevision ?? null;
   const displayedRevisionData = showDraft ? latestRevision : publishedRevision;
   const receipt = createReadReceipt({ baseUrl: context.baseUrl, resource: `cloud-skill:${skillId}`, scope: teamId ?? 'personal', revision: displayedRevision, latestRevision: latestRevision?.revision_id ?? detail.data?.skill?.latest_revision_id, revisionStatus: String(displayedRevisionData?.status ?? (showDraft ? 'draft' : 'published')).toLowerCase(), revisionKind: showDraft ? 'draft' : 'published' });
@@ -135,7 +139,7 @@ async function showSkill(args, io, context) {
 }
 
 async function renderSkill(args, io, context) {
-  assertKnownOptions(args, ['--slug', '--format', '--revision', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--slug', '--format', '--revision', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['skill_id', 'slug', 'format', 'revision', 'team_id']);
   rejectInputFlagConflicts(input, [['--slug', 'slug'], ['--format', 'format'], ['--revision', 'revision'], ['--team', 'team_id']], args);
@@ -145,13 +149,17 @@ async function renderSkill(args, io, context) {
   const slug = optionValue(args, '--slug') ?? input?.slug ?? null;
   if (explicitSkillId && slug) throw new UsageError('Provide either <skill-id> or --slug <slug>, not both.');
   if (!explicitSkillId && !slug) throw new UsageError('cloud-skill render requires <skill-id> or --slug <slug>.');
+  if (explicitSkillId !== null) {
+    if (typeof explicitSkillId !== 'string' || !explicitSkillId.trim()) throw new UsageError('cloud-skill render requires a valid <skill-id>.');
+    encodePathSegment(explicitSkillId.trim(), 'skill ID');
+  }
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   const format = optionValue(args, '--format') ?? input?.format;
   const revision = optionValue(args, '--revision') ?? input?.revision;
-  const skillId = explicitSkillId ?? await resolveSkillIdBySlug(context, slug, teamId);
+  const skillId = explicitSkillId ? explicitSkillId.trim() : await resolveSkillIdBySlug(context, slug, teamId);
   const response = await context.client.request({
     method: 'GET',
-    path: `/v1/skills/${encodeURIComponent(skillId)}/render`,
+    path: `/v1/skills/${encodePathSegment(String(skillId).trim(), 'skill ID')}/render`,
     query: compact({ format, revision, team_id: teamId }),
     retry: 'bounded'
   });
@@ -196,11 +204,13 @@ async function resolveSkillIdBySlug(context, rawSlug, teamId) {
 }
 
 async function runSkill(args, io, context) {
-  assertKnownOptions(args, ['--script', '--input', '--from', '--yes', '--team', '--timeout-seconds', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
-  const skillId = positional(args);
+  assertKnownOptions(args, ['--script', '--input', '--from', '--yes', '--team', '--timeout-seconds', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  const rawSkillId = positional(args);
   const fromPath = optionValue(args, '--from');
   const inputPath = optionValue(args, '--input');
-  if (!skillId || !fromPath || !inputPath) throw new UsageError('cloud-skill run requires <skill-id>, --input <args.json>, and --from <view.json>.');
+  if (typeof rawSkillId !== 'string' || !rawSkillId.trim() || !fromPath || !inputPath) throw new UsageError('cloud-skill run requires <skill-id>, --input <args.json>, and --from <view.json>.');
+  const skillId = rawSkillId.trim();
+  encodePathSegment(skillId, 'skill ID');
   const teamId = optionValue(args, '--team');
   const receipt = await readAndValidateReceipt(fromPath, { baseUrl: context.baseUrl, resource: `cloud-skill:${skillId}`, scope: teamId ?? 'personal' });
   if (!receipt.displayedRevision) throw new UsageError('Cloud Skill read receipt lacks a published revision; run cloud-skill show again.');
@@ -212,7 +222,7 @@ async function runSkill(args, io, context) {
   const timeoutSeconds = parseIntegerInRange(optionValue(args, '--timeout-seconds') ?? 30, '--timeout-seconds', { min: 1, max: 60 });
   const requestTimeoutMs = parseIntegerInRange(optionValue(args, '--timeout-ms') ?? timeoutSeconds * 1000 + 5000, '--timeout-ms', { min: 1, max: 2_147_483_647 });
   if (requestTimeoutMs < timeoutSeconds * 1000 + 5000) throw new UsageError('--timeout-ms must cover --timeout-seconds plus 5000ms transport overhead.');
-  const componentsResponse = await context.client.request({ method: 'GET', path: `/v1/skills/${encodeURIComponent(skillId)}/components`, query: compact({ team_id: teamId, revision_id: receipt.displayedRevision }), retry: 'bounded' });
+  const componentsResponse = await context.client.request({ method: 'GET', path: `/v1/skills/${encodePathSegment(skillId, 'skill ID')}/components`, query: compact({ team_id: teamId, revision_id: receipt.displayedRevision }), retry: 'bounded' });
   const reviewedScripts = scriptCandidates(componentsResponse.data);
   const requestedScript = optionValue(args, '--script') ?? input.script_path;
   if (requestedScript && !reviewedScripts.includes(requestedScript)) throw new UsageError('Requested Cloud Skill script is not present in the reviewed published revision.');
@@ -221,7 +231,7 @@ async function runSkill(args, io, context) {
   await confirmRemoteAction(args, io, `Run Cloud Skill ${skillId}, revision ${receipt.displayedRevision}, script ${scriptPath}, with the supplied input_args?`);
   let response;
   try {
-    response = await context.client.request({ method: 'POST', path: `/v1/skills/${encodeURIComponent(skillId)}/execute`, query: compact({ team_id: teamId }), body: { script_path: scriptPath, revision_id: receipt.displayedRevision, input_args: input.input_args, timeout_seconds: timeoutSeconds }, timeoutMs: requestTimeoutMs, sideEffect: true });
+    response = await context.client.request({ method: 'POST', path: `/v1/skills/${encodePathSegment(skillId, 'skill ID')}/execute`, query: compact({ team_id: teamId }), body: { script_path: scriptPath, revision_id: receipt.displayedRevision, input_args: input.input_args, timeout_seconds: timeoutSeconds }, timeoutMs: requestTimeoutMs, sideEffect: true });
   } catch (error) {
     if (error instanceof UnknownOutcomeError) error.data = { skill_id: skillId, revision_id: receipt.displayedRevision, script_path: scriptPath };
     throw error;
@@ -246,7 +256,16 @@ async function run(command, args, io, handler, preflight = null) {
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
     const data = Object.hasOwn(response, 'data') ? response.data : response;
-    const meta = { ...response?.meta, nextCursor: response?.meta?.nextCursor ?? data?.next_cursor ?? null };
+    const etag = response?.meta?.etag ?? response?.etag;
+    const requestId = response?.meta?.requestId ?? response?.requestId;
+    const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);
+    const meta = {
+      ...(etag ? { etag } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(idempotencyReplayed ? { idempotencyReplayed } : {}),
+      ...response?.meta,
+      nextCursor: response?.meta?.nextCursor ?? response?.nextCursor ?? data?.next_cursor ?? null
+    };
     if (outputJson) writeSuccess(io, command, data, meta);
     else writeHumanServiceResult(io, command, data, meta);
     return 0;

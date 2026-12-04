@@ -34,6 +34,7 @@ export class ServiceClientError extends Error {
     this.code = details.code ?? 'SERVICE_ERROR';
     this.httpStatus = details.httpStatus ?? null;
     this.serviceCode = details.serviceCode ?? null;
+    this.requestId = details.requestId ?? null;
     this.retryable = details.retryable === true;
     this.outcome = details.outcome ?? 'known-failure';
     this.nextAction = details.nextAction ?? null;
@@ -167,21 +168,18 @@ export function classifyHttpFailure(status, payload, headers = null) {
   const detailObj = typeof detail === 'object' && detail !== null && !Array.isArray(detail) ? detail : null;
   const headerErrorCode = typeof headers?.get === 'function' ? headers.get('x-error-code') : null;
   const headerRequestId = typeof headers?.get === 'function' ? headers.get('x-request-id') : null;
-  const rawServiceCode = typeof serviceError === 'object' && serviceError !== null && !Array.isArray(serviceError)
-    ? serviceError.code ?? serviceError.error_code ?? null
-    : detailObj
-      ? detailObj.code ?? detailObj.error_code ?? null
-      : typeof payload?.code === 'string'
-        ? payload.code
-        : typeof headerErrorCode === 'string' && headerErrorCode.trim()
-          ? headerErrorCode.trim()
-          : null;
+  const serviceErrObj = typeof serviceError === 'object' && serviceError !== null && !Array.isArray(serviceError) ? serviceError : null;
+  const rawServiceCode = serviceErrObj?.code
+    ?? serviceErrObj?.error_code
+    ?? detailObj?.code
+    ?? detailObj?.error_code
+    ?? (typeof payload?.code === 'string' ? payload.code : null)
+    ?? (typeof headerErrorCode === 'string' && headerErrorCode.trim() ? headerErrorCode.trim() : null);
   const serviceCode = typeof rawServiceCode === 'string' ? rawServiceCode.trim() : rawServiceCode;
-  const requestId = typeof payload?.request_id === 'string' && payload.request_id.trim()
-    ? payload.request_id.trim()
-    : typeof headerRequestId === 'string' && headerRequestId.trim()
-      ? headerRequestId.trim()
-      : null;
+  const serviceCodeLower = typeof serviceCode === 'string' ? serviceCode.toLowerCase() : null;
+  const requestId = [payload?.request_id, serviceErrObj?.request_id, detailObj?.request_id, headerRequestId]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .find(Boolean) ?? null;
   const denialReason = typeof detailObj?.reason === 'string'
     ? detailObj.reason
     : typeof payload?.reason === 'string' ? payload.reason : null;
@@ -200,7 +198,7 @@ export function classifyHttpFailure(status, payload, headers = null) {
   const code = status === 401 ? 'AUTH_REQUIRED'
     : (status === 403 || status === 428) ? 'PERMISSION_DENIED'
       : (status === 404 || status === 410) ? 'NOT_FOUND'
-        : status === 409 ? 'CONFLICT'
+        : (status === 409 || status === 412) ? 'CONFLICT'
           : status === 422 ? 'VALIDATION_ERROR'
             : status === 429 ? 'RATE_LIMITED'
               : status >= 500 ? 'SERVICE_UNAVAILABLE'
@@ -214,8 +212,8 @@ export function classifyHttpFailure(status, payload, headers = null) {
     nextAction = 'Log in or re-authenticate and retry.';
   } else if (status === 403 || status === 428) {
     retryable = false;
-    if (AUTH_BOUNDARY_CODES.has(serviceCode)) {
-      nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Check token audience, workspace binding, and account permissions.';
+    if (AUTH_BOUNDARY_CODES.has(serviceCodeLower)) {
+      nextAction = commercialRefusalDefaultMessage(serviceCodeLower) ?? 'Check token audience, workspace binding, and account permissions.';
     } else if (/knowledge.*scope|scope.*knowledge|knowledge_scope_required/.test(scopeText)) {
       nextAction = `xmemo account login --scopes ${DEFAULT_DEVICE_LOGIN_SCOPES.join(',')}`;
     } else if (/restore.*scope|scope.*restore|memory:restore|restore_scope_required/.test(scopeText)) {
@@ -224,48 +222,48 @@ export function classifyHttpFailure(status, payload, headers = null) {
       nextAction = 'xmemo account login --scopes memory:read,memory:write,memory:delete,memory:restore';
     } else if (/document|memory.*scope|scope.*memory/.test(scopeText)) {
       nextAction = 'xmemo account login --scopes knowledge:write,memory:write';
-    } else if (serviceCode === 'byodb_plan_required_for_write' || serviceCode === 'byodb_managed_service_stopped') {
+    } else if (serviceCodeLower === 'byodb_plan_required_for_write' || serviceCodeLower === 'byodb_managed_service_stopped') {
       nextAction = 'Check your BYODB plan status and workspace entitlement in the XMemo Console (/me), or upgrade your plan to re-enable writes.';
-    } else if (SCHEMA_PREREQUISITE_CODES.has(serviceCode)) {
+    } else if (SCHEMA_PREREQUISITE_CODES.has(serviceCodeLower)) {
       nextAction = 'Apply pending BYODB schema migrations before retrying this operation.';
-    } else if (COMMERCIAL_ENTITLEMENT_403_CODES.has(serviceCode)) {
-      nextAction = serviceCode?.startsWith('dream_')
-        ? (commercialRefusalDefaultMessage(serviceCode) ?? 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).')
+    } else if (COMMERCIAL_ENTITLEMENT_403_CODES.has(serviceCodeLower)) {
+      nextAction = serviceCodeLower?.startsWith('dream_')
+        ? (commercialRefusalDefaultMessage(serviceCodeLower) ?? 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).')
         : 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).';
     } else {
       nextAction = 'Check authorized scopes, account roles, and team workspace.';
     }
   } else if (status === 404 || status === 410) {
     retryable = false;
-    nextAction = (status === 410 || serviceCode === 'endpoint_retired')
+    nextAction = (status === 410 || serviceCodeLower === 'endpoint_retired')
       ? 'This service endpoint has been retired. Update @xmemo/client to the latest version.'
       : 'Check resource ID and service contract.';
-  } else if (status === 409) {
-    if (SCHEMA_PREREQUISITE_CODES.has(serviceCode)) {
-      retryable = false;
-      nextAction = 'Apply pending BYODB schema migrations before retrying this operation.';
-    } else if (CAPACITY_CONFLICT_CODES.has(serviceCode) || denialReason === 'quota_exhausted') {
-      retryable = false;
-      nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Free capacity or disconnect unused agent connections in the XMemo Console (/me), or upgrade your plan before retrying.';
-    } else if (TRANSIENT_INVENTORY_CODES.has(serviceCode) || detailRetryable === true) {
-      retryable = true;
-      nextAction = 'Inventory state is reconciling; retry shortly.';
-    } else if (serviceCode === 'version_conflict') {
+  } else if (status === 409 || status === 412) {
+    if (status === 412 || serviceCodeLower === 'version_conflict' || serviceCodeLower === 'precondition_failed') {
       retryable = false;
       nextAction = 'Concurrent edit detected (ETag / expected_version mismatch). Reload the latest version before resubmitting.';
+    } else if (SCHEMA_PREREQUISITE_CODES.has(serviceCodeLower)) {
+      retryable = false;
+      nextAction = 'Apply pending BYODB schema migrations before retrying this operation.';
+    } else if (CAPACITY_CONFLICT_CODES.has(serviceCodeLower) || denialReason === 'quota_exhausted') {
+      retryable = false;
+      nextAction = commercialRefusalDefaultMessage(serviceCodeLower) ?? 'Free capacity or disconnect unused agent connections in the XMemo Console (/me), or upgrade your plan before retrying.';
+    } else if (TRANSIENT_INVENTORY_CODES.has(serviceCodeLower) || detailRetryable === true) {
+      retryable = true;
+      nextAction = 'Inventory state is reconciling; retry shortly.';
     } else {
       retryable = false;
       nextAction = 'Reload the latest resource before resubmitting.';
     }
   } else if (status === 429) {
-    if (QUOTA_429_CODES.has(serviceCode) || CAPACITY_CONFLICT_CODES.has(serviceCode) || denialReason === 'quota_exhausted' || detailRetryable === false) {
+    if (QUOTA_429_CODES.has(serviceCodeLower) || CAPACITY_CONFLICT_CODES.has(serviceCodeLower) || denialReason === 'quota_exhausted' || detailRetryable === false) {
       retryable = false;
-      nextAction = serviceCode === 'connection_limit_exceeded'
-        ? (commercialRefusalDefaultMessage(serviceCode) ?? 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).')
+      nextAction = serviceCodeLower === 'connection_limit_exceeded'
+        ? (commercialRefusalDefaultMessage(serviceCodeLower) ?? 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).')
         : 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).';
-    } else if (COMMERCIAL_TRANSIENT_RATE_CODES.has(serviceCode)) {
+    } else if (COMMERCIAL_TRANSIENT_RATE_CODES.has(serviceCodeLower)) {
       retryable = true;
-      nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Retry later; write requests will not automatically replay.';
+      nextAction = commercialRefusalDefaultMessage(serviceCodeLower) ?? 'Retry later; write requests will not automatically replay.';
     } else {
       retryable = true;
       nextAction = 'Retry later; write requests will not automatically replay.';
@@ -301,7 +299,7 @@ export function errorToExitCode(error) {
     if (error.httpStatus === 401) return EXIT_CODES.UNAUTHENTICATED;
     if (error.httpStatus === 403 || error.httpStatus === 428) return EXIT_CODES.FORBIDDEN;
     if (error.httpStatus === 404 || error.httpStatus === 410) return EXIT_CODES.NOT_FOUND;
-    if (error.httpStatus === 409) return EXIT_CODES.CONFLICT;
+    if (error.httpStatus === 409 || error.httpStatus === 412) return EXIT_CODES.CONFLICT;
     if (error.code === 'SKILL_EXECUTION_FAILED' || error.code === 'DREAM_RUN_FAILED') return EXIT_CODES.REMOTE_FAILURE;
     if (error.outcome === 'partial') return EXIT_CODES.PARTIAL;
     return EXIT_CODES.SERVICE;
@@ -315,12 +313,18 @@ export function errorEnvelope(error, command) {
     ok: false,
     command,
     data: null,
-    meta: { readReceipt: null, warnings: [], nextCursor: null },
+    meta: {
+      readReceipt: null,
+      warnings: [],
+      nextCursor: null,
+      ...(error?.requestId ? { requestId: error.requestId } : {})
+    },
     error: {
       code: error?.code ?? (error?.name === 'UsageError' ? 'INPUT_ERROR' : 'INTERNAL_ERROR'),
       message: error?.message ?? 'Unexpected error.',
       httpStatus: error?.httpStatus ?? null,
       serviceCode: error?.serviceCode ?? null,
+      ...(error?.requestId ? { requestId: error.requestId } : {}),
       retryable: error?.retryable === true,
       outcome: error?.outcome ?? 'known-failure',
       nextAction: error?.nextAction ?? null,

@@ -161,33 +161,26 @@ export async function handleAuthLogin(ctx) {
       process.exit(EXIT_CODE.SUCCESS);
     }
 
-    let remoteRevoked = false;
-    let revokeError = null;
-    try {
-      const r = await makeHttpRequest(options.baseUrl, REST_ROUTES.authTokenRevokeSelf, 'POST', {}, { Authorization: `Bearer ${credential.token}` }, options.timeoutMs);
-      remoteRevoked = r.statusCode >= 200 && r.statusCode < 300;
-      if (!remoteRevoked) revokeError = `HTTP ${r.statusCode}`;
-    } catch (e) {
-      revokeError = describeError(e);
-    }
-
-    let localFileRemoved = false;
-    if (credential.storage !== 'environment') {
+      let remoteRevoked = false, revokeError = null;
+      const revUrl = (!options.explicitBaseUrl && !process.env.XMEMO_BASE_URL && credential.origin) ? credential.origin : options.baseUrl;
       try {
-        await fs.unlink(credential.credential_path || getCredentialsPath());
-        localFileRemoved = true;
-      } catch (e) {
-        if (e?.code !== 'ENOENT') throw e;
-      }
-    }
+        const r = await makeHttpRequest(revUrl, REST_ROUTES.authTokenRevokeSelf, 'POST', {}, { Authorization: `Bearer ${credential.token}` }, options.timeoutMs);
+        remoteRevoked = r.statusCode >= 200 && r.statusCode < 300;
+        if (!remoteRevoked) revokeError = `HTTP ${r.statusCode}`;
+      } catch (e) { revokeError = describeError(e); }
 
-    const result = {
-      status: remoteRevoked ? 'logged_out' : 'local_logout_completed',
-      credential_source: credential.storage === 'environment' ? 'XMEMO_KEY' : 'user-credential-file',
-      remote_revoked: remoteRevoked,
-      local_file_removed: localFileRemoved,
-      ...(revokeError ? { remote_revoke_error: revokeError } : {}),
-    };
+      let localFileRemoved = false;
+      if (credential.storage !== 'environment') {
+        try { await fs.unlink(credential.credential_path || getCredentialsPath()); localFileRemoved = true; }
+        catch (e) { if (e?.code !== 'ENOENT') throw e; }
+      }
+
+      const result = {
+        status: remoteRevoked ? 'logged_out' : 'local_logout_completed',
+        credential_source: credential.storage === 'environment' ? 'XMEMO_KEY' : 'user-credential-file',
+        remote_revoked: remoteRevoked, local_file_removed: localFileRemoved,
+        ...(revokeError ? { remote_revoke_error: revokeError } : {}),
+      };
     if (options.json) console.log(safeJson(result));
     else if (credential.storage === 'environment') console.log(remoteRevoked ? '✅ The externally managed XMEMO_KEY token was explicitly revoked. Unset XMEMO_KEY in the launching environment.' : `The XMEMO_KEY token could not be revoked (${revokeError}). It remains externally managed.`);
     else console.log(remoteRevoked ? '✅ Logged out successfully. The remote token was revoked and the local credential file was removed.' : `Local credential file removed. Remote revocation could not be confirmed${revokeError ? ` (${revokeError})` : ''}.`);

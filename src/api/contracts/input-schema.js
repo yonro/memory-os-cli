@@ -36,10 +36,10 @@ const definitions = {
   'project.context': ['project_id bucket team_id max_items:integer max_tokens:integer include_durable_context:boolean durable_query recent_hours:integer', { project_id: 'memory-os', max_items: 100, max_tokens: 8000 }],
   'project.todo.list': ['project_id status team_id limit:integer cursor', { project_id: 'memory-os', limit: 50 }],
   'project.todo.add': ['project_id content priority assignee_agent_id due_at bucket scope path team_id idempotency_key', { project_id: 'memory-os', content: 'Review API contract', priority: 'high' }],
-  'project.todo.update': ['project_id todo_id action assignee_agent_id reason note idempotency_key', { project_id: 'memory-os', todo_id: 'todo-1', action: 'complete' }],
+  'project.todo.update': ['project_id todo_id action assignee_agent_id reason note team_id idempotency_key', { project_id: 'memory-os', todo_id: 'todo-1', action: 'complete' }],
   'project.decision.list': ['project_id status team_id limit:integer cursor', { project_id: 'memory-os', limit: 50 }],
   'project.decision.add': ['project_id context options:array impact_level due_at bucket scope path team_id idempotency_key', { project_id: 'memory-os', context: 'Select public contract scope' }],
-  'project.decision.update': ['project_id decision_id action resolution context options:array impact_level resolution_note idempotency_key', { project_id: 'memory-os', decision_id: 'dec-1', action: 'resolve', resolution: 'Approved' }],
+  'project.decision.update': ['project_id decision_id action resolution context options:array impact_level resolution_note team_id idempotency_key', { project_id: 'memory-os', decision_id: 'dec-1', action: 'resolve', resolution: 'Approved' }],
   'account.whoami': ['', {}],
   'account.usage': ['', {}]
 };

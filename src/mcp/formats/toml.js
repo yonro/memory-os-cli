@@ -363,17 +363,33 @@ function removeTomlServerBlocks(content, names, eol = '\n') {
   const headerMap = new Map(headers.map((h) => [h.lineIndex, h]));
   const result = [];
   let skipping = false;
+  let pendingBlankOrComments = [];
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const header = headerMap.get(idx);
     if (header) {
-      skipping = names.some((name) => {
+      const nextSkipping = names.some((name) => {
         const prefix = `mcp_servers.${name}`;
         return header.name === prefix || header.name.startsWith(`${prefix}.`);
       });
+      if (skipping && !nextSkipping && pendingBlankOrComments.length > 0) {
+        const hasComment = pendingBlankOrComments.some((l) => l.trim().startsWith('#'));
+        if (hasComment) {
+          result.push(...pendingBlankOrComments);
+        }
+      }
+      pendingBlankOrComments = [];
+      skipping = nextSkipping;
     }
     if (!skipping) {
       result.push(lines[idx]);
+    } else if (!header) {
+      const trimmed = lines[idx].trim();
+      if (!trimmed || trimmed.startsWith('#')) {
+        pendingBlankOrComments.push(lines[idx]);
+      } else {
+        pendingBlankOrComments = [];
+      }
     }
   }
 
