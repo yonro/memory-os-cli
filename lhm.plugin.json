@@ -6,7 +6,7 @@
   "authorUrl": "https://github.com/yonro",
   "homepage": "https://xmemo.dev/product/mcp",
   "icon": "https://xmemo.dev/xmemo-claude-connector-icon.png",
-  "version": "0.4.497",
+  "version": "0.4.500",
   "category": "productivity",
   "connectionType": "hybrid",
   "cloudEndpoint": "https://xmemo.dev/mcp",
@@ -108,7 +108,23 @@
     },
     {
       "name": "restore_memory",
-      "description": "Restore a previously deleted memory."
+      "description": "Restore a previously soft-deleted memory."
+    },
+    {
+      "name": "memory_relationships",
+      "description": "Read explicit personal relationship links for one visible memory."
+    },
+    {
+      "name": "link_memories",
+      "description": "Create a directed personal relationship link from one memory to another."
+    },
+    {
+      "name": "update_memory_relationship",
+      "description": "Update an explicit personal memory link edge_kind using optimistic expected_version."
+    },
+    {
+      "name": "remove_memory_relationship",
+      "description": "Remove one explicit personal link between memories while keeping both memories intact."
     },
     {
       "name": "add_expense",
@@ -132,7 +148,7 @@
     },
     {
       "name": "forget",
-      "description": "Permanently delete a memory by target."
+      "description": "Delete a memory or TODO by target (recoverable soft delete by default; hard mode is permanent)."
     },
     {
       "name": "create_memory_todo",
@@ -185,6 +201,26 @@
     {
       "name": "open_project_workspace",
       "description": "Open the interactive XMemo Project workspace view for a selected project and tab."
+    },
+    {
+      "name": "search_knowledge",
+      "description": "Search published Knowledge Base revisions or read one exact item/revision with bounded pagination."
+    },
+    {
+      "name": "save_cloud_skill",
+      "description": "Save a reusable procedure, rule, or SOP as a versioned Cloud Skill via instructions or remote URL import."
+    },
+    {
+      "name": "recall_cloud_skill",
+      "description": "Recall reusable Cloud Skills across Level 0 discovery, Level 1 root manifest, and Level 2 pinned resources."
+    },
+    {
+      "name": "dream_view",
+      "description": "Show the caller's Dream overview of pending candidates, saved results, recent runs, and goals."
+    },
+    {
+      "name": "dream_action",
+      "description": "Apply one user-confirmed Dream action with a SHA-256 receipt."
     }
   ],
   "prompts": [

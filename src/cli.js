@@ -33,6 +33,7 @@ import { contextCommand, memoryCommand, restartCommand, stateCommand } from './c
 import { knowledgeCommand } from './commands/knowledge.js';
 import { dreamCommand } from './commands/dream.js';
 import { cloudSkillCommand } from './commands/cloud-skill.js';
+import { projectCommand } from './commands/project.js';
 import { hasFlag, optionsBeforeTerminator, parseDurationMs } from './core/args.js';
 import { errorToExitCode } from './api/errors.js';
 import { writeFailure } from './api/envelope.js';
@@ -191,6 +192,7 @@ export async function run(args, io = defaultIo()) {
     }
 
     if (command === 'memory') return await memoryCommand(args.slice(1), io);
+    if (command === 'project') return await projectCommand(args.slice(1), io);
     if (command === 'context') return await contextCommand(args.slice(1), io);
     if (command === 'state') return await stateCommand(args.slice(1), io);
     if (command === 'restart') return await restartCommand(args.slice(1), io);
@@ -214,7 +216,8 @@ export async function run(args, io = defaultIo()) {
         } else {
           break;
         }
-        if (leading.length === 2) break;
+        const maxLeading = leading[0] === 'project' ? 3 : 2;
+        if (leading.length === maxLeading) break;
       }
       const commandName = leading.join('.') || 'command';
       writeFailure(io, commandName, error);

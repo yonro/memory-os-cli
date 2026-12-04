@@ -2,11 +2,21 @@ import { writeLine } from '../core/io.js';
 
 export function writeHumanServiceResult(io, command, data, meta = {}) {
   if (command === 'memory.search') return writeMemorySearch(io, data, meta);
-  if (command === 'memory.read') return writeMemoryRead(io, data);
+  if (command === 'memory.read') return writeMemoryRead(io, data, meta);
+  if (command === 'memory.update') return writeMemoryUpdate(io, data, meta);
+  if (command === 'memory.stats') return writeMemoryStats(io, data);
+  if (command === 'memory.relationships') return writeMemoryRelationships(io, data, meta);
   if (command === 'memory.list') return writeMemoryList(io, data, meta);
   if (command === 'memory.add') return writeMemoryAdd(io, data);
   if (command === 'memory.delete') return writeMemoryDelete(io, data);
   if (command === 'memory.restore') return writeMemoryRestore(io, data);
+  if (command === 'project.context') return writeProjectContext(io, data);
+  if (command === 'project.todo.list') return writeProjectTodoList(io, data, meta);
+  if (command === 'project.todo.add' || command === 'project.todo.update') return writeProjectTodoItem(io, command, data);
+  if (command === 'project.decision.list') return writeProjectDecisionList(io, data, meta);
+  if (command === 'project.decision.add' || command === 'project.decision.update') return writeProjectDecisionItem(io, command, data);
+  if (command === 'account.whoami') return writeAccountWhoami(io, data);
+  if (command === 'account.usage') return writeAccountUsage(io, data);
   if (command === 'context.recall') return writeContextRecall(io, data, meta);
   if (command === 'state.save' || command === 'state.restore') return writeStateResult(io, command, data);
   if (command === 'restart.snapshot') return writeRestartSnapshot(io, data);
@@ -297,16 +307,157 @@ function writeCloudSkillRun(io, data) {
   if (data?.output_truncated) writeLine(io.stderr, 'Warning: remote output was truncated. Use --json to inspect response metadata.');
 }
 
-function writeMemoryRead(io, data) {
+function writeMemoryRead(io, data, meta = {}) {
   const memory = data?.memory ?? data?.item ?? data?.record ?? data;
   const content = typeof memory?.content === 'string' ? memory.content : null;
   if (content) writeLine(io.stdout, content);
   else writeLine(io.stdout, 'Memory details were returned without readable content. Use --json to inspect the service response.');
   const id = memory?.memory_id ?? memory?.id;
-  const path = memory?.path ?? memory?.memory_path;
+  const path = memory?.path ?? memory?.location ?? memory?.memory_path;
   const version = memory?.version;
   const details = [id && `ID: ${id}`, path && `Path: ${path}`, version !== undefined && `Version: ${version}`].filter(Boolean);
   if (details.length) writeLine(io.stdout, details.join(' · '));
+  const lifecycle = [
+    memory?.memory_type && `Type: ${memory.memory_type}`,
+    memory?.bucket && `Bucket: ${memory.bucket}`,
+    memory?.scope && `Scope: ${memory.scope}`,
+    memory?.project && `Project: ${memory.project}`,
+    memory?.expires_at && `Expires: ${memory.expires_at}`,
+    meta?.etag && `ETag: ${meta.etag}`
+  ].filter(Boolean);
+  if (lifecycle.length) writeLine(io.stdout, lifecycle.join(' · '));
+}
+
+function writeMemoryUpdate(io, data, meta = {}) {
+  const memory = data?.memory ?? data?.item ?? data?.record ?? data ?? {};
+  const id = memory?.memory_id ?? memory?.id ?? 'unknown';
+  const version = memory?.version;
+  const path = memory?.path ?? memory?.location ?? memory?.memory_path;
+  const parts = [`Updated memory ${id}`, path && `at ${path}`, version !== undefined && `(version ${version})`].filter(Boolean);
+  writeLine(io.stdout, `${parts.join(' ')}.`);
+  if (meta?.etag) writeLine(io.stdout, `ETag: ${meta.etag}`);
+}
+
+function writeMemoryStats(io, data) {
+  const total = data?.total ?? data?.total_memories ?? data?.count;
+  if (total !== undefined) writeLine(io.stdout, `Total memories: ${total}`);
+  const groups = Array.isArray(data?.groups) ? data.groups : Array.isArray(data?.breakdown) ? data.breakdown : [];
+  if (groups.length > 0) {
+    for (const row of groups) {
+      const key = row?.key ?? row?.group ?? row?.label ?? row?.memory_type ?? row?.bucket ?? row?.status ?? 'group';
+      const count = row?.count ?? row?.total ?? 0;
+      writeLine(io.stdout, `- ${sanitizeTerminalOutput(key)}: ${count}`);
+    }
+  } else if (total === undefined) {
+    writeLine(io.stdout, JSON.stringify(data, null, 2));
+  }
+}
+
+function writeMemoryRelationships(io, data, meta = {}) {
+  const links = Array.isArray(data) ? data : Array.isArray(data?.relationships) ? data.relationships : Array.isArray(data?.items) ? data.items : [];
+  if (links.length === 0) {
+    writeLine(io.stdout, 'No memory relationships found.');
+    return;
+  }
+  writeLine(io.stdout, `Found ${links.length} ${links.length === 1 ? 'relationship' : 'relationships'}:`);
+  for (const rel of links) {
+    const id = rel?.relationship_id ?? rel?.id ?? 'unknown';
+    const type = rel?.relationship_type ?? rel?.relation_type ?? rel?.type ?? 'related_to';
+    const source = rel?.source_memory_id ?? rel?.from_memory_id ?? '?';
+    const target = rel?.target_memory_id ?? rel?.to_memory_id ?? '?';
+    writeLine(io.stdout, `- [${sanitizeTerminalOutput(id)}] ${sanitizeTerminalOutput(source)} --(${sanitizeTerminalOutput(type)})--> ${sanitizeTerminalOutput(target)}`);
+  }
+  const cursor = meta?.nextCursor ?? data?.next_cursor;
+  if (cursor) writeLine(io.stdout, `Next cursor: --cursor ${sanitizeTerminalOutput(cursor)}`);
+}
+
+function writeProjectContext(io, data) {
+  const pid = data?.project_id ?? data?.project?.id ?? 'project';
+  writeLine(io.stdout, `Project context pack: ${sanitizeTerminalOutput(pid)}`);
+  if (typeof data?.context_text === 'string' && data.context_text) {
+    writeLine(io.stdout, data.context_text);
+    return;
+  }
+  const todos = Array.isArray(data?.todos) ? data.todos.length : undefined;
+  const decisions = Array.isArray(data?.decisions) ? data.decisions.length : undefined;
+  const memories = Array.isArray(data?.memories) ? data.memories.length : (Array.isArray(data?.items) ? data.items.length : undefined);
+  const summary = [
+    todos !== undefined && `todos=${todos}`,
+    decisions !== undefined && `decisions=${decisions}`,
+    memories !== undefined && `memories=${memories}`
+  ].filter(Boolean);
+  if (summary.length) writeLine(io.stdout, `Sections: ${summary.join(', ')}`);
+  else writeLine(io.stdout, JSON.stringify(data, null, 2));
+}
+
+function writeProjectTodoList(io, data, meta = {}) {
+  const items = Array.isArray(data?.todos) ? data.todos : Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : [];
+  if (items.length === 0) {
+    writeLine(io.stdout, 'No project TODOs found.');
+  } else {
+    for (const item of items) {
+      const id = sanitizeTerminalOutput(item?.todo_id ?? item?.id ?? 'unknown');
+      const status = sanitizeTerminalOutput(item?.status ?? 'open');
+      const priority = item?.priority ? ` · ${sanitizeTerminalOutput(item.priority)}` : '';
+      const content = sanitizeTerminalOutput(item?.content ?? item?.title ?? '');
+      writeLine(io.stdout, `- [${status}${priority}] ${id}: ${content}`);
+    }
+  }
+  if (meta?.nextCursor) writeLine(io.stdout, `Next cursor: --cursor ${sanitizeTerminalOutput(meta.nextCursor)}`);
+}
+
+function writeProjectTodoItem(io, command, data) {
+  const item = data?.todo ?? data?.item ?? data ?? {};
+  const id = sanitizeTerminalOutput(item?.todo_id ?? item?.id ?? 'unknown');
+  const status = sanitizeTerminalOutput(item?.status ?? (command === 'project.todo.add' ? 'created' : 'updated'));
+  writeLine(io.stdout, `Project TODO ${id} (${status}).`);
+}
+
+function writeProjectDecisionList(io, data, meta = {}) {
+  const items = Array.isArray(data?.decisions) ? data.decisions : Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : [];
+  if (items.length === 0) {
+    writeLine(io.stdout, 'No project decisions found.');
+  } else {
+    for (const item of items) {
+      const id = sanitizeTerminalOutput(item?.decision_id ?? item?.id ?? 'unknown');
+      const status = sanitizeTerminalOutput(item?.status ?? 'open');
+      const ctx = sanitizeTerminalOutput(item?.context ?? item?.title ?? '');
+      writeLine(io.stdout, `- [${status}] ${id}: ${ctx}`);
+    }
+  }
+  if (meta?.nextCursor) writeLine(io.stdout, `Next cursor: --cursor ${sanitizeTerminalOutput(meta.nextCursor)}`);
+}
+
+function writeProjectDecisionItem(io, command, data) {
+  const item = data?.decision ?? data?.item ?? data ?? {};
+  const id = sanitizeTerminalOutput(item?.decision_id ?? item?.id ?? 'unknown');
+  const status = sanitizeTerminalOutput(item?.status ?? (command === 'project.decision.add' ? 'created' : 'updated'));
+  writeLine(io.stdout, `Project decision ${id} (${status}).`);
+}
+
+function writeAccountWhoami(io, data) {
+  const principal = data?.user_id ?? data?.account_id ?? data?.subject ?? data?.email ?? 'authenticated';
+  writeLine(io.stdout, `Principal: ${sanitizeTerminalOutput(principal)}`);
+  if (data?.email) writeLine(io.stdout, `Email: ${sanitizeTerminalOutput(data.email)}`);
+  if (data?.auth_type ?? data?.token_type) writeLine(io.stdout, `Auth type: ${sanitizeTerminalOutput(data.auth_type ?? data.token_type)}`);
+  if (Array.isArray(data?.scopes) && data.scopes.length > 0) {
+    writeLine(io.stdout, `Scopes: ${data.scopes.map((s) => sanitizeTerminalOutput(s)).join(', ')}`);
+  }
+  if (data?.plan ?? data?.tier) writeLine(io.stdout, `Plan: ${sanitizeTerminalOutput(data.plan ?? data.tier)}`);
+}
+
+function writeAccountUsage(io, data) {
+  const plan = data?.plan ?? data?.tier;
+  if (plan) writeLine(io.stdout, `Plan: ${sanitizeTerminalOutput(plan)}`);
+  const entries = data && typeof data === 'object' ? Object.entries(data).filter(([k]) => k !== 'plan' && k !== 'tier') : [];
+  if (entries.length === 0) {
+    writeLine(io.stdout, 'Usage details returned (empty).');
+    return;
+  }
+  for (const [key, value] of entries) {
+    const formatted = value && typeof value === 'object' ? JSON.stringify(value) : String(value);
+    writeLine(io.stdout, `- ${sanitizeTerminalOutput(key)}: ${sanitizeTerminalOutput(formatted)}`);
+  }
 }
 
 function writeMemorySearch(io, data, meta) {

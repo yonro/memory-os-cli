@@ -31,6 +31,7 @@ import {
   defaultQwenConfigPath,
   defaultTraeConfigPath,
   defaultTraeSoloConfigPath,
+  defaultVscodeConfigPath,
   defaultWindsurfConfigPath,
   defaultZedConfigPath
 } from '../config/paths.js';
@@ -147,7 +148,9 @@ export const CLIENT_REGISTRY = [
       serverKind: 'http',
       urlKey: 'url',
       authentication: 'env-bearer',
-      bearerSyntax: 'env-colon'
+      bearerSyntax: 'env-colon',
+      supportsAuthMode: ['key', 'oauth'],
+      omitIdentityHeadersOnOAuth: true
     },
     profile: {
       label: 'Cursor',
@@ -936,6 +939,38 @@ export const CLIENT_REGISTRY = [
     pluginId: null,
     doctor: null,
     detect: async (env, options = {}) => detectClientByCandidates('muse-code', env, options)
+  },
+  // 26. VS Code / GitHub Copilot
+  {
+    id: 'vscode',
+    label: 'VS Code / GitHub Copilot',
+    aliases: ['vs-code'],
+    setupAlias: 'vscode',
+    mcp: {
+      configKind: 'json',
+      defaultConfigPath: defaultVscodeConfigPath,
+      configPathCandidates: (env) => {
+        const mcpPath = defaultVscodeConfigPath(env);
+        return [mcpPath, path.join(path.dirname(mcpPath), 'settings.json')];
+      },
+      buildSnippet: (mcpUrl, identity, options = {}) =>
+        jsonClientSnippet('vscode', mcpUrl, identity, options),
+      writeConfig: (configPath, mcpUrl, identity, options = {}) =>
+        mergeJsonClientMcpConfig('vscode', configPath, mcpUrl, identity, options.force, options),
+      removeConfig: (configPath, options = {}) =>
+        removeJsonClientMcpConfig('vscode', configPath, options),
+      section: 'servers',
+      serverKind: 'http',
+      urlKey: 'url',
+      authentication: 'oauth',
+      extra: { type: 'http' },
+      omitIdentityHeaders: true
+    },
+    profile: null,
+    skillDir: null,
+    pluginId: 'vscode',
+    doctor: null,
+    detect: async (env, options = {}) => detectClientByCandidates('vscode', env, options)
   }
 ];
 

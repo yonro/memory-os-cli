@@ -10,6 +10,10 @@ import {
   COMMAND_NAME,
   DEFAULT_PROXY_HOST,
   DEFAULT_PROXY_PORT,
+  DEVICE_ID_ENV_VAR,
+  DEVICE_ID_HEADER,
+  DEVICE_LABEL_ENV_VAR,
+  DEVICE_LABEL_HEADER,
   PRODUCT_NAME,
   TOKEN_ENV_VAR
 } from '../../core/constants.js';
@@ -184,6 +188,10 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
       [AGENT_INSTANCE_HEADER]: identity.agentInstanceId,
       'user-agent': `XMemo-CLI-Proxy/${CLI_VERSION} (+https://github.com/yonro/memory-os-cli)`
     };
+    const delDevId = typeof io.env?.[DEVICE_ID_ENV_VAR] === 'string' ? io.env[DEVICE_ID_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
+    const delDevLabel = typeof io.env?.[DEVICE_LABEL_ENV_VAR] === 'string' ? io.env[DEVICE_LABEL_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
+    if (delDevId) deleteHeaders[DEVICE_ID_HEADER] = delDevId.slice(0, 256);
+    if (delDevLabel) deleteHeaders[DEVICE_LABEL_HEADER] = delDevLabel.slice(0, 256);
     const delSessionId = request.headers['mcp-session-id'];
     if (delSessionId) {
       const cleanSession = Array.isArray(delSessionId) ? delSessionId[0] : delSessionId;
@@ -241,6 +249,10 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
     [AGENT_INSTANCE_HEADER]: identity.agentInstanceId,
     'user-agent': `XMemo-CLI-Proxy/${CLI_VERSION} (+https://github.com/yonro/memory-os-cli)`
   };
+  const postDevId = typeof io.env?.[DEVICE_ID_ENV_VAR] === 'string' ? io.env[DEVICE_ID_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
+  const postDevLabel = typeof io.env?.[DEVICE_LABEL_ENV_VAR] === 'string' ? io.env[DEVICE_LABEL_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
+  if (postDevId) upstreamHeaders[DEVICE_ID_HEADER] = postDevId.slice(0, 256);
+  if (postDevLabel) upstreamHeaders[DEVICE_LABEL_HEADER] = postDevLabel.slice(0, 256);
   const sessionId = request.headers['mcp-session-id'];
   if (sessionId) {
     const cleanSession = Array.isArray(sessionId) ? sessionId[0] : sessionId;

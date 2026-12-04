@@ -171,16 +171,20 @@ export async function handleMemoryLifecycle(ctx) {
   if (command === 'update') {
     const endpoint = REST_ROUTES.memory(flags.id);
     const body = {};
-    for (const k of ['content', 'path', 'metadata', 'bucket', 'scope']) {
+    for (const k of ['content', 'path', 'metadata', 'bucket', 'scope', 'semantic_key', 'expires_at', 'expected_version']) {
       if (flags[k] !== undefined) body[k] = flags[k];
     }
     const rawMemoryType = flags['memory-type'] !== undefined ? flags['memory-type'] : flags.memory_type;
     if (rawMemoryType !== undefined) {
       body.memory_type = String(rawMemoryType).trim();
     }
+    const reqHeaders = {
+      Authorization: `Bearer ${token}`,
+      ...(flags.expected_version !== undefined ? { 'If-Match': `"${flags.expected_version}"` } : {}),
+    };
 
     try {
-      const res = await makeHttpRequest(options.baseUrl, endpoint, 'PATCH', body, { Authorization: `Bearer ${token}` }, options.timeoutMs);
+      const res = await makeHttpRequest(options.baseUrl, endpoint, 'PATCH', body, reqHeaders, options.timeoutMs);
 
       if (res.statusCode === 400) {
         let errData = null;

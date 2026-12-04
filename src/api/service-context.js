@@ -1,5 +1,5 @@
 import { hasFlag, optionValue, parseDurationMs, parseIntegerInRange } from '../core/args.js';
-import { DEFAULT_SERVICE_URL, AGENT_ID_ENV_VAR, AGENT_INSTANCE_ENV_VAR } from '../core/constants.js';
+import { DEFAULT_SERVICE_URL, AGENT_ID_ENV_VAR, AGENT_INSTANCE_ENV_VAR, DEVICE_ID_ENV_VAR, DEVICE_LABEL_ENV_VAR } from '../core/constants.js';
 import { readStoredCredential, resolveCredentialToken, resolveEnvironmentToken } from '../network/auth.js';
 import { baseUrlOption } from '../network/base-url.js';
 import { assertServiceOrigin, createServiceClient } from './client.js';
@@ -144,7 +144,9 @@ export async function serviceContext(args, io) {
     io,
     timeoutMs: parseIntegerInRange(optionValue(args, '--timeout-ms') ?? '15000', '--timeout-ms', { min: 1, max: 2_147_483_647 }),
     agentId: io.env[AGENT_ID_ENV_VAR] ?? 'xmemo-cli',
-    agentInstanceId: io.env[AGENT_INSTANCE_ENV_VAR]
+    agentInstanceId: io.env[AGENT_INSTANCE_ENV_VAR],
+    deviceId: io.env[DEVICE_ID_ENV_VAR],
+    deviceLabel: io.env[DEVICE_LABEL_ENV_VAR]
   });
   const deadlineMs = optionValue(args, '--deadline') ? parseDurationMs(optionValue(args, '--deadline'), '--deadline') : undefined;
   const deadlineClient = Object.freeze({

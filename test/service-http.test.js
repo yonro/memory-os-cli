@@ -83,6 +83,18 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
     if (p === '/v1/memories/import') { assert.equal(b.dry_run,true); return respond(res, {errors:[],next_cursor:null}); }
     if (p === '/v1/memories/m1/forget') return respond(res, { ok: true, id: 'm1', mode: 'soft_delete', forgotten: true });
     if (p === '/v1/memories/m1/restore') return respond(res, { ok: true, id: 'm1', restored: true });
+    if (p === '/v1/memories/m1' && r.method === 'PATCH') return respond(res, { memory_id: 'm1', content: b.content, version: 2 });
+    if (p === '/v1/memories/stats') return respond(res, { total: 1, groups: [] });
+    if (p === '/v1/memories/m1/relationships') return respond(res, { items: [] });
+    if (p === '/v1/projects/p1/context') return respond(res, { project_id: 'p1', context_text: 'pack' });
+    if (p === '/v1/projects/p1/todos' && r.method === 'GET') return respond(res, [{ todo_id: 'td1', status: 'open', content: 't' }]);
+    if (p === '/v1/projects/p1/todos' && r.method === 'POST') return respond(res, { todo_id: 'td1', status: 'open', content: b.content }, 201);
+    if (p === '/v1/projects/p1/todos/td1/complete' && r.method === 'POST') return respond(res, { todo_id: 'td1', status: 'completed' });
+    if (p === '/v1/projects/p1/decisions' && r.method === 'GET') return respond(res, [{ decision_id: 'dc1', status: 'open', context: 'c' }]);
+    if (p === '/v1/projects/p1/decisions' && r.method === 'POST') return respond(res, { decision_id: 'dc1', status: 'open', context: b.context }, 201);
+    if (p === '/v1/projects/p1/decisions/dc1/resolve' && r.method === 'POST') return respond(res, { decision_id: 'dc1', status: 'resolved', resolution: b.resolution });
+    if (p === '/v1/auth/whoami') return respond(res, { user_id: 'u1', scopes: ['memory:read'] });
+    if (p === '/v1/usage') return respond(res, { plan: 'free', memories_used: 1 });
     if (p === '/v1/skill/operations') { assert.ok(['ledger-delete','expense-delete'].includes(b.operation)); return respond(res,{ok:true,result:{status:'deleted'}}); }
     if (p === '/api/v1/remember') { assert.equal(b.content, '中文 synthetic'); return respond(res, { memory_id: 'm1' }, 201); }
     if (p === '/api/v1/recall') return respond(res, [{ memory_id: 'm1', content: '中文 synthetic' }]);
@@ -102,7 +114,7 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
     if (p.endsWith('/dream/runs') && r.method === 'GET') return respond(res, { runs: [{ id: 'r1', status: 'succeeded' }] });
     if (p.endsWith('/dream/runs') && r.method === 'POST') { assert.deepEqual(Object.keys(b).sort(), ['idempotency_key', 'window_days']); assert.equal(r.url.searchParams.get('team_id'), 't1'); return respond(res, { run: { id: 'r1', status: 'queued' } }, 201); }
     if (p.endsWith('/dream/runs/r1') && r.method === 'GET') return respond(res, { run: { id: 'r1', status: 'succeeded', confirmation_version: 'sha256:run1', settings_version: 3 }, items: [{ id: 'd1', generated_content: 'synthetic' }] });
-    if (p.endsWith('/dream/runs/r1/outcomes')) { assert.equal(r.url.searchParams.get('kind'), 'digest'); return respond(res, { outcomes: [{ id: 'out-1', kind: 'digest', title: 'Digest', summary: 'All clear' }], total: 1 }); }
+    if (p.endsWith('/dream/runs/r1/outcomes')) { assert.equal(r.url.searchParams.get('kind'), 'digest'); return respond(res, { items: [{ id: 'out-1', kind: 'digest', title: 'Digest', digest_summary: 'All clear' }], total: 1 }); }
     if (p.endsWith('/dream/feed')) return respond(res, { items: [{ id: 'feed-1', title: 'Insight' }] });
     if (p.endsWith('/dream/runs/r1/cancel')) return respond(res, { run: { id: 'r1', status: 'cancelled' } });
     if (p.endsWith('/dream/runs/r1/confirm')) { assert.equal(b.expected_run_version, 'sha256:run1'); assert.equal(b.item_id, 'd1'); return respond(res, { created: true, memory_id: 'm2' }); }
@@ -136,6 +148,18 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
   await call(['memory','expense-delete','--id','00000000-0000-4000-8000-000000000001','--yes']);
   await call(['memory', 'delete', 'm1', '--yes']);
   await call(['memory', 'restore', 'm1', '--yes']);
+  await call(['memory', 'update', 'm1', '--content', 'updated']);
+  await call(['memory', 'stats']);
+  await call(['memory', 'relationships', 'm1']);
+  await call(['project', 'context', 'p1']);
+  await call(['project', 'todo', 'list', 'p1']);
+  await call(['project', 'todo', 'add', 'p1', '--content', 'task']);
+  await call(['project', 'todo', 'update', 'p1', 'td1', '--action', 'complete']);
+  await call(['project', 'decision', 'list', 'p1']);
+  await call(['project', 'decision', 'add', 'p1', '--context', 'choice']);
+  await call(['project', 'decision', 'update', 'p1', 'dc1', '--action', 'resolve', '--resolution', 'done']);
+  await call(['account', 'whoami']);
+  await call(['account', 'usage']);
   await call(['context', 'recall'], { query: 'synthetic', max_items: 3 });
   await call(['state', 'save'], { state_key: 'active_task', content: 'synthetic' });
   await call(['state', 'restore']);
@@ -182,7 +206,7 @@ test('CLI-09 actual HTTP + child CLI exercise all 18 frozen commands and pinned 
     assert.equal(schema.command, spec.command);
     assert.ok(schema.inputSchema.examples.length);
     const failure = await child(process.execPath, [binary, ...spec.command.split('.'), '--json'], { cwd: directory, env: { ...env, XMEMO_KEY: '' } });
-    const commandsWithNoRequiredLocalInput = new Set(['state.restore', 'restart.snapshot', 'dream.preview', 'dream.list', 'dream.feed', 'cloud-skill.list', 'memory.list']);
+    const commandsWithNoRequiredLocalInput = new Set(['state.restore', 'restart.snapshot', 'dream.preview', 'dream.list', 'dream.feed', 'cloud-skill.list', 'memory.list', 'memory.stats', 'account.whoami', 'account.usage']);
     assert.equal(failure.code, commandsWithNoRequiredLocalInput.has(spec.command) ? 3 : 2, failure.stdout);
     assert.equal(JSON.parse(failure.stdout).ok, false);
   }

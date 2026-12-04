@@ -36,8 +36,10 @@ export function writeHelp(io) {
   writeLine(io.stdout, '      Install, inspect, or manage host-native agent plugins.');
   writeLine(io.stdout, '');
   writeLine(io.stdout, 'Memory');
-  writeLine(io.stdout, `  ${COMMAND_NAME} memory add|search|read|list ... [--json]`);
-  writeLine(io.stdout, '      Save or find memory through the XMemo service.');
+  writeLine(io.stdout, `  ${COMMAND_NAME} memory add|search|read|update|list|stats|relationships ... [--json]`);
+  writeLine(io.stdout, '      Save, inspect, or update memory through the XMemo service.');
+  writeLine(io.stdout, `  ${COMMAND_NAME} project context|todo|decision ... [--json]`);
+  writeLine(io.stdout, '      Inspect project context packs and manage keyset-paginated TODOs and decisions.');
   writeLine(io.stdout, `  ${COMMAND_NAME} context recall <query> [--json]`);
   writeLine(io.stdout, '      Build a bounded context pack for the task at hand.');
   writeLine(io.stdout, `  ${COMMAND_NAME} knowledge search|read|add|update ... [--json]`);
@@ -58,6 +60,8 @@ export function writeHelp(io) {
   writeLine(io.stdout, '      Remove locally stored XMemo credentials owned by the CLI.');
   writeLine(io.stdout, `  ${COMMAND_NAME} account status [--verify] [--base-url <url>] [--json]`);
   writeLine(io.stdout, '      Check active authentication state and optionally verify credential.');
+  writeLine(io.stdout, `  ${COMMAND_NAME} account whoami|usage [--base-url <url>] [--json]`);
+  writeLine(io.stdout, '      Inspect authenticated account identity, scopes, and quota usage.');
   writeLine(io.stdout, `  ${COMMAND_NAME} account token <status|add|set> [--json]`);
   writeLine(io.stdout, '      Check or store token credentials.');
   writeLine(io.stdout, `      (Legacy aliases: ${COMMAND_NAME} login, auth status, auth-status, token status)`);
@@ -101,6 +105,7 @@ export function writeHelpJson(io, subArgs = []) {
         'skill',
         'plugin',
         'memory',
+        'project',
         'context',
         'knowledge',
         'dream',

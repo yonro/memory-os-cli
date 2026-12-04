@@ -1,7 +1,7 @@
 import { hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
-import { assertKnownOptions, assertNoUnknownInputFields, optionalBooleanInput, readJsonInput, rejectInputFlagConflicts } from '../api/input.js';
+import { assertKnownOptions, assertNoUnknownInputFields, optionalBooleanInput, PAGINATION_CURSOR_FIELD, readJsonInput, rejectInputFlagConflicts } from '../api/input.js';
 import { ServiceClientError, UnknownOutcomeError, errorToExitCode } from '../api/errors.js';
 import { writeFailure, writeSuccess } from '../api/envelope.js';
 import { serviceContext } from '../api/service-context.js';
@@ -9,6 +9,7 @@ import { writeHumanServiceHelp, writeServiceHelpSchema } from '../api/contracts/
 import { writeHumanServiceFailure, writeHumanServiceResult } from '../api/service-output.js';
 import { confirmRemoteAction } from '../api/confirmation.js';
 import { processDocumentStubs } from '../api/document-stub.js';
+import { readTextFileBounded } from '../api/text-input.js';
 import { memoryTransfer, prepareMemoryTransfer } from './memory-transfer.js';
 import { buildServerPrefixVariants, matchesPathPrefix, normalizeMemoryPath, unifyMemoryItem, rerankSearchResults } from '../api/memory-schema.js';
 import {
@@ -27,12 +28,15 @@ export async function memoryCommand(args, io) {
     if (subcommand !== 'help' && hasFlag(args, '--json') && writeServiceHelpSchema(io, `memory.${subcommand}`)) return 0;
     if (subcommand !== 'help' && writeHumanServiceHelp(io, `memory.${subcommand}`)) return 0;
     writeLine(io.stdout, 'Memory commands:');
-    writeLine(io.stdout, '  xmemo memory add --content <text> --path <path> [--bucket <name>] [--json]');
+    writeLine(io.stdout, '  xmemo memory add (--content <text>|--file <path>) --path <path> [--type <type>] [--bucket <name>] [--semantic-key <key>] [--expires-at <RFC3339>] [--idempotency-key <key>] [--json]');
     writeLine(io.stdout, '  xmemo memory search <query> [--limit <n>] [--team <id>] [--expand-documents] [--keyword <words>] [--exact <phrase>] [--since <RFC3339>] [--until <RFC3339>] [--time-order <desc|asc>] [--owner-timezone <tz>] [--reference-time <RFC3339>] [--json]');
-    writeLine(io.stdout, '  xmemo memory read <memory-id> [--team <id>] [--json]');
-    writeLine(io.stdout, '  xmemo memory list [--path-prefix <prefix>] [--project <name>] [--exact-path] [--query <text>] [--type <type>] [--all] [--limit <n>] [--offset <n>] [--json]');
-    writeLine(io.stdout, '  xmemo memory delete <memory-id> [--reason <text>] [--yes] [--json]');
-    writeLine(io.stdout, '  xmemo memory restore <memory-id> [--yes] [--json]');
+    writeLine(io.stdout, '  xmemo memory read <memory-id> [--offset <n>] [--limit <n>] [--bucket <name>] [--scope <scope>] [--query <text>] [--team <id>] [--json]');
+    writeLine(io.stdout, '  xmemo memory update <memory-id> [--content <text>|--file <path>] [--path <path>] [--type <type>] [--metadata <json>] [--if-match <etag>] [--expected-version <n>] [--idempotency-key <key>] [--json]');
+    writeLine(io.stdout, '  xmemo memory list [--path-prefix <prefix>] [--project <name>] [--exact-path] [--query <text>] [--type <type>] [--sort-by <field>] [--sort-order <asc|desc>] [--all] [--limit <n>] [--offset <n>] [--json]');
+    writeLine(io.stdout, '  xmemo memory stats [--scope <scope>] [--path <path>] [--bucket <name>] [--type <type>] [--since <RFC3339>] [--until <RFC3339>] [--group-by <dims>] [--top-n <n>] [--team <id>] [--json]');
+    writeLine(io.stdout, '  xmemo memory relationships <memory-id> [--limit <n>] [--cursor <cursor>] [--json]');
+    writeLine(io.stdout, '  xmemo memory delete <memory-id> [--reason <text>] [--idempotency-key <key>] [--yes] [--json]');
+    writeLine(io.stdout, '  xmemo memory restore <memory-id> [--reason <text>] [--idempotency-key <key>] [--yes] [--json]');
     writeLine(io.stdout, '  xmemo memory import --file <jsonl> [--dry-run | --idempotency-key <key> --yes]');
     writeLine(io.stdout, '  xmemo memory ledger-delete|expense-delete --id <transaction-uuid> --yes');
     return 0;
@@ -40,7 +44,10 @@ export async function memoryCommand(args, io) {
   if (subcommand === 'add') return await runServiceCommand('memory.add', args.slice(1), io, memoryAdd, validateMemoryAdd);
   if (subcommand === 'search') return await runServiceCommand('memory.search', args.slice(1), io, memorySearch, validateMemorySearch);
   if (subcommand === 'read') return await runServiceCommand('memory.read', args.slice(1), io, memoryRead, validateMemoryRead);
+  if (subcommand === 'update') return await runServiceCommand('memory.update', args.slice(1), io, memoryUpdate, validateMemoryUpdate);
   if (subcommand === 'list') return await runServiceCommand('memory.list', args.slice(1), io, memoryList, validateMemoryList);
+  if (subcommand === 'stats') return await runServiceCommand('memory.stats', args.slice(1), io, memoryStats, validateMemoryStats);
+  if (subcommand === 'relationships') return await runServiceCommand('memory.relationships', args.slice(1), io, memoryRelationships, validateMemoryRelationships);
   if (subcommand === 'delete') return await runServiceCommand('memory.delete', args.slice(1), io, memoryDelete, validateMemoryDelete);
   if (subcommand === 'restore') return await runServiceCommand('memory.restore', args.slice(1), io, memoryRestore, validateMemoryRestore);
   if (['import', 'ledger-delete', 'expense-delete'].includes(subcommand)) {
@@ -95,23 +102,76 @@ export async function restartCommand(args, io) {
   throw new UsageError(`Unknown restart command: ${subcommand}`);
 }
 
+function parseMetadataFlag(rawMetadata, inputMetadata) {
+  if (rawMetadata !== undefined && rawMetadata !== null) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawMetadata);
+    } catch {
+      throw new UsageError('--metadata must be a valid JSON object.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new UsageError('--metadata must be a JSON object.');
+    }
+    return parsed;
+  }
+  if (inputMetadata !== undefined) {
+    if (!inputMetadata || typeof inputMetadata !== 'object' || Array.isArray(inputMetadata)) {
+      throw new UsageError('input.metadata must be a JSON object.');
+    }
+    return inputMetadata;
+  }
+  return undefined;
+}
+
+async function readBoundedMemoryFile(filePath) {
+  const text = await readTextFileBounded(filePath, 'memory content', 524_288);
+  if (Buffer.byteLength(text, 'utf8') > 524_288) {
+    throw new UsageError('Memory content exceeds the 524,288-byte limit.');
+  }
+  return text;
+}
+
+const MEMORY_ADD_OPTIONS = [
+  '--content', '--file', '--path', '--type', '--memory-type', '--metadata',
+  '--bucket', '--scope', '--team', '--semantic-key', '--expires-at',
+  '--dedupe', '--no-dedupe', '--create-project', '--idempotency-key',
+  '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json'
+];
+const MEMORY_ADD_INPUT_FIELDS = [
+  'content', 'path', 'bucket', 'scope', 'team_id', 'metadata', 'memory_type',
+  'semantic_key', 'expires_at', 'dedupe', 'create_project', 'idempotency_key'
+];
+
 async function memoryAdd(args, io, context) {
-  assertKnownOptions(args, ['--content', '--path', '--bucket', '--scope', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['content', 'path', 'bucket', 'scope', 'team_id', 'metadata', 'memory_type']);
-  rejectInputFlagConflicts(input, [['--content', 'content'], ['--path', 'path'], ['--bucket', 'bucket'], ['--scope', 'scope'], ['--team', 'team_id']], args);
+  const filePath = optionValue(args, '--file');
+  const fileContent = filePath ? await readBoundedMemoryFile(filePath) : undefined;
+  const content = fileContent ?? optionValue(args, '--content') ?? input?.content;
+  const memoryType = optionValue(args, '--type') ?? optionValue(args, '--memory-type') ?? input?.memory_type;
+  const metadata = parseMetadataFlag(optionValue(args, '--metadata'), input?.metadata);
+  const dedupe = hasFlag(args, '--no-dedupe')
+    ? false
+    : (hasFlag(args, '--dedupe') ? true : optionalBooleanInput(input, 'dedupe'));
+  const createProject = hasFlag(args, '--create-project') ? true : optionalBooleanInput(input, 'create_project');
+  const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
   const body = {
-    content: optionValue(args, '--content') ?? input?.content,
+    content,
     path: optionValue(args, '--path') ?? input?.path,
     bucket: optionValue(args, '--bucket') ?? input?.bucket,
     scope: optionValue(args, '--scope') ?? input?.scope,
     team_id: optionValue(args, '--team') ?? input?.team_id,
-    metadata: input?.metadata,
-    memory_type: input?.memory_type
+    metadata,
+    memory_type: memoryType,
+    semantic_key: optionValue(args, '--semantic-key') ?? input?.semantic_key,
+    expires_at: optionValue(args, '--expires-at') ?? input?.expires_at,
+    dedupe,
+    create_project: createProject
   };
-  if (typeof body.content !== 'string' || !body.content.trim()) throw new UsageError('memory add requires non-empty --content or input.content.');
+  if (typeof body.content !== 'string' || !body.content.trim()) throw new UsageError('memory add requires non-empty --content, --file, or input.content.');
+  if (Buffer.byteLength(body.content, 'utf8') > 524_288) throw new UsageError('Memory content exceeds the 524,288-byte limit.');
   if (typeof body.path !== 'string' || !body.path.trim()) throw new UsageError('memory add requires non-empty --path or input.path.');
-  const response = await context.client.request({ method: 'POST', path: '/api/v1/remember', body: compact(body), sideEffect: true });
+  const response = await context.client.request({ method: 'POST', path: '/api/v1/remember', body: compact(body), idempotencyKey, sideEffect: true });
   const result = response.data;
   if (!result || typeof result !== 'object' || ![result.id, result.memory_id, result.memoryId].some((value) => typeof value === 'string' && value.length > 0)) {
     throw new UnknownOutcomeError('Memory write returned without a confirmed memory ID.', {
@@ -127,34 +187,256 @@ async function memoryAdd(args, io, context) {
 }
 
 async function validateMemoryAdd(args, io) {
-  assertKnownOptions(args, ['--content', '--path', '--bucket', '--scope', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, MEMORY_ADD_OPTIONS);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['content', 'path', 'bucket', 'scope', 'team_id', 'metadata', 'memory_type']);
-  rejectInputFlagConflicts(input, [['--content', 'content'], ['--path', 'path'], ['--bucket', 'bucket'], ['--scope', 'scope'], ['--team', 'team_id']], args);
-  if (typeof (optionValue(args, '--content') ?? input?.content) !== 'string' || !(optionValue(args, '--content') ?? input?.content).trim()) throw new UsageError('memory add requires non-empty --content or input.content.');
+  assertNoUnknownInputFields(input, MEMORY_ADD_INPUT_FIELDS);
+  rejectInputFlagConflicts(input, [
+    ['--content', 'content'], ['--path', 'path'], ['--bucket', 'bucket'],
+    ['--scope', 'scope'], ['--team', 'team_id'], ['--metadata', 'metadata'],
+    ['--type', 'memory_type'], ['--memory-type', 'memory_type'],
+    ['--semantic-key', 'semantic_key'], ['--expires-at', 'expires_at'],
+    ['--create-project', 'create_project'], ['--idempotency-key', 'idempotency_key']
+  ], args);
+  if (optionValue(args, '--type') !== null && optionValue(args, '--memory-type') !== null) {
+    throw new UsageError('Cannot supply both --type and --memory-type.');
+  }
+  if (hasFlag(args, '--dedupe') && hasFlag(args, '--no-dedupe')) {
+    throw new UsageError('Cannot supply both --dedupe and --no-dedupe.');
+  }
+  if ((hasFlag(args, '--dedupe') || hasFlag(args, '--no-dedupe')) && input?.dedupe !== undefined) {
+    throw new UsageError('Cannot combine --dedupe/--no-dedupe with input.dedupe.');
+  }
+  const hasContentFlag = optionValue(args, '--content') !== null;
+  const filePath = optionValue(args, '--file');
+  if (hasContentFlag && filePath) throw new UsageError('Provide either --content or --file, not both.');
+  if (filePath && input?.content !== undefined) throw new UsageError('Cannot combine --file with input.content.');
+  optionalBooleanInput(input, 'dedupe');
+  optionalBooleanInput(input, 'create_project');
+  parseMetadataFlag(optionValue(args, '--metadata'), input?.metadata);
+  const effectiveContent = filePath ? await readBoundedMemoryFile(filePath) : (optionValue(args, '--content') ?? input?.content);
+  if (typeof effectiveContent !== 'string' || !effectiveContent.trim()) throw new UsageError('memory add requires non-empty --content, --file, or input.content.');
+  if (Buffer.byteLength(effectiveContent, 'utf8') > 524_288) throw new UsageError('Memory content exceeds the 524,288-byte limit.');
   if (typeof (optionValue(args, '--path') ?? input?.path) !== 'string' || !(optionValue(args, '--path') ?? input?.path).trim()) throw new UsageError('memory add requires non-empty --path or input.path.');
 }
 
 async function memoryRead(args, io, context) {
   const input = await readJsonInput(args, io);
   const memoryId = singlePositional(args, 'memory read') ?? input?.memory_id;
-  return await context.client.request({ method: 'GET', path: `/api/v1/memories/${encodeURIComponent(memoryId)}/explain`, query: compact({ team_id: optionValue(args, '--team') ?? input?.team_id }), sideEffect: false, retry: 'bounded' });
+  const rawOffset = optionValue(args, '--offset') ?? input?.offset;
+  const rawLimit = optionValue(args, '--limit') ?? input?.limit;
+  const offset = rawOffset !== undefined && rawOffset !== null ? parseIntegerInRange(rawOffset, '--offset', { min: 0, max: Number.MAX_SAFE_INTEGER }) : undefined;
+  const limit = rawLimit !== undefined && rawLimit !== null ? parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 1_000_000 }) : undefined;
+  const response = await context.client.request({
+    method: 'GET',
+    path: `/api/v1/memories/${encodeURIComponent(memoryId)}/explain`,
+    query: compact({
+      team_id: optionValue(args, '--team') ?? input?.team_id,
+      bucket: optionValue(args, '--bucket') ?? input?.bucket,
+      scope: optionValue(args, '--scope') ?? input?.scope,
+      query: optionValue(args, '--query') ?? input?.query
+    }),
+    sideEffect: false,
+    retry: 'bounded'
+  });
+  const payload = response.data;
+  const record = payload?.memory ?? payload?.item ?? payload?.record ?? payload;
+  if ((offset !== undefined || limit !== undefined) && record && typeof record.content === 'string') {
+    const start = offset ?? 0;
+    const totalChars = record.content.length;
+    const sliced = limit !== undefined ? record.content.slice(start, start + limit) : record.content.slice(start);
+    record.content = sliced;
+    record.content_offset = start;
+    record.content_total_chars = totalChars;
+    record.truncated = start > 0 || (start + sliced.length < totalChars);
+    if (start + sliced.length < totalChars) {
+      record.next_offset = start + sliced.length;
+    }
+  }
+  return {
+    data: payload,
+    meta: compact({ etag: response.etag })
+  };
 }
 
 async function validateMemoryRead(args, io) {
-  assertKnownOptions(args, ['--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--offset', '--limit', '--bucket', '--scope', '--query', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['memory_id', 'team_id']);
-  rejectInputFlagConflicts(input, [['--team', 'team_id']], args);
+  assertNoUnknownInputFields(input, ['memory_id', 'team_id', 'bucket', 'scope', 'query', 'offset', 'limit']);
+  rejectInputFlagConflicts(input, [['--team', 'team_id'], ['--bucket', 'bucket'], ['--scope', 'scope'], ['--query', 'query'], ['--offset', 'offset'], ['--limit', 'limit']], args);
   const positionalId = singlePositional(args, 'memory read');
   if (positionalId && input?.memory_id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally and in --input.');
   if (typeof (positionalId ?? input?.memory_id) !== 'string' || !(positionalId ?? input?.memory_id).trim()) throw new UsageError('memory read requires a memory ID.');
+  optionalRange(optionValue(args, '--offset') ?? input?.offset, '--offset', 0, Number.MAX_SAFE_INTEGER);
+  optionalRange(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 1_000_000);
+}
+
+const MEMORY_UPDATE_OPTIONS = [
+  '--id', '--content', '--file', '--path', '--type', '--memory-type', '--metadata',
+  '--bucket', '--scope', '--semantic-key', '--expires-at', '--expected-version',
+  '--if-match', '--idempotency-key', '--input', '--timeout-ms', '--deadline',
+  '--base-url', '--url', '--allow-legacy-credential', '--json'
+];
+const MEMORY_UPDATE_INPUT_FIELDS = [
+  'memory_id', 'content', 'path', 'metadata', 'memory_type', 'bucket', 'scope',
+  'semantic_key', 'expires_at', 'expected_version', 'if_match', 'idempotency_key'
+];
+
+async function validateMemoryUpdate(args, io) {
+  assertKnownOptions(args, MEMORY_UPDATE_OPTIONS);
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, MEMORY_UPDATE_INPUT_FIELDS);
+  rejectInputFlagConflicts(input, [
+    ['--id', 'memory_id'], ['--content', 'content'], ['--path', 'path'],
+    ['--metadata', 'metadata'], ['--type', 'memory_type'], ['--memory-type', 'memory_type'],
+    ['--bucket', 'bucket'], ['--scope', 'scope'], ['--semantic-key', 'semantic_key'],
+    ['--expires-at', 'expires_at'], ['--expected-version', 'expected_version'],
+    ['--if-match', 'if_match'], ['--idempotency-key', 'idempotency_key']
+  ], args);
+  if (optionValue(args, '--type') !== null && optionValue(args, '--memory-type') !== null) {
+    throw new UsageError('Cannot supply both --type and --memory-type.');
+  }
+  const positionalId = singlePositional(args, 'memory update');
+  const flagId = optionValue(args, '--id');
+  if (positionalId && flagId) throw new UsageError('Memory ID cannot be supplied both positionally and via --id.');
+  if ((positionalId || flagId) && input?.memory_id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally/via flags and in --input.');
+  const memoryId = positionalId ?? flagId ?? input?.memory_id;
+  if (typeof memoryId !== 'string' || !memoryId.trim()) throw new UsageError('memory update requires a memory ID.');
+  const filePath = optionValue(args, '--file');
+  if (filePath && optionValue(args, '--content') !== null) throw new UsageError('Provide either --content or --file, not both.');
+  if (filePath && input?.content !== undefined) throw new UsageError('Cannot combine --file with input.content.');
+  const content = filePath ? await readBoundedMemoryFile(filePath) : (optionValue(args, '--content') ?? input?.content);
+  if (content !== undefined && content !== null && (typeof content !== 'string' || !content.trim())) {
+    throw new UsageError('memory update content must not be empty when provided.');
+  }
+  const metadata = parseMetadataFlag(optionValue(args, '--metadata'), input?.metadata);
+  const expectedVersion = optionalRange(optionValue(args, '--expected-version') ?? input?.expected_version, '--expected-version', 1, Number.MAX_SAFE_INTEGER);
+  const hasMutable = [
+    content,
+    optionValue(args, '--path') ?? input?.path,
+    optionValue(args, '--type') ?? optionValue(args, '--memory-type') ?? input?.memory_type,
+    metadata,
+    optionValue(args, '--bucket') ?? input?.bucket,
+    optionValue(args, '--scope') ?? input?.scope,
+    optionValue(args, '--semantic-key') ?? input?.semantic_key,
+    optionValue(args, '--expires-at') ?? input?.expires_at
+  ].some((v) => v !== undefined && v !== null);
+  if (!hasMutable) {
+    throw new UsageError('memory update requires at least one field to update (--content, --file, --path, --type, --metadata, --bucket, --scope, --semantic-key, or --expires-at).');
+  }
+  return { memoryId: memoryId.trim(), content, metadata, expectedVersion };
+}
+
+async function memoryUpdate(args, io, context) {
+  const input = await readJsonInput(args, io);
+  const { memoryId, content, metadata, expectedVersion } = await validateMemoryUpdate(args, io);
+  const ifMatch = optionValue(args, '--if-match') ?? input?.if_match ?? (expectedVersion !== undefined ? String(expectedVersion) : undefined);
+  const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
+  const body = compact({
+    content,
+    path: optionValue(args, '--path') ?? input?.path,
+    memory_type: optionValue(args, '--type') ?? optionValue(args, '--memory-type') ?? input?.memory_type,
+    metadata,
+    bucket: optionValue(args, '--bucket') ?? input?.bucket,
+    scope: optionValue(args, '--scope') ?? input?.scope,
+    semantic_key: optionValue(args, '--semantic-key') ?? input?.semantic_key,
+    expires_at: optionValue(args, '--expires-at') ?? input?.expires_at,
+    expected_version: expectedVersion
+  });
+  const response = await context.client.request({
+    method: 'PATCH',
+    path: `/v1/memories/${encodeURIComponent(memoryId)}`,
+    body,
+    ifMatch,
+    idempotencyKey,
+    sideEffect: true
+  });
+  return {
+    data: response.data,
+    meta: compact({ etag: response.etag, idempotencyReplayed: response.idempotencyReplayed || undefined })
+  };
+}
+
+async function validateMemoryStats(args, io) {
+  assertKnownOptions(args, ['--scope', '--path', '--bucket', '--type', '--memory-type', '--status', '--source', '--since', '--until', '--group-by', '--top-n', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  if (singlePositional(args, 'memory stats')) throw new UsageError('memory stats does not accept positional arguments.');
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['scope', 'path', 'bucket', 'memory_type', 'status', 'source', 'since', 'until', 'group_by', 'top_n', 'team_id']);
+  rejectInputFlagConflicts(input, [
+    ['--scope', 'scope'], ['--path', 'path'], ['--bucket', 'bucket'],
+    ['--type', 'memory_type'], ['--memory-type', 'memory_type'],
+    ['--status', 'status'], ['--source', 'source'], ['--since', 'since'],
+    ['--until', 'until'], ['--group-by', 'group_by'], ['--top-n', 'top_n'],
+    ['--team', 'team_id']
+  ], args);
+  if (optionValue(args, '--type') !== null && optionValue(args, '--memory-type') !== null) {
+    throw new UsageError('Cannot supply both --type and --memory-type.');
+  }
+  optionalRange(optionValue(args, '--top-n') ?? input?.top_n, '--top-n', 1, 200);
+}
+
+async function memoryStats(args, io, context) {
+  const input = await readJsonInput(args, io);
+  const topN = optionalRange(optionValue(args, '--top-n') ?? input?.top_n, '--top-n', 1, 200);
+  return await context.client.request({
+    method: 'GET',
+    path: '/v1/memories/stats',
+    query: compact({
+      scope: optionValue(args, '--scope') ?? input?.scope,
+      path: optionValue(args, '--path') ?? input?.path,
+      bucket: optionValue(args, '--bucket') ?? input?.bucket,
+      memory_type: optionValue(args, '--type') ?? optionValue(args, '--memory-type') ?? input?.memory_type,
+      status: optionValue(args, '--status') ?? input?.status,
+      source: optionValue(args, '--source') ?? input?.source,
+      since: optionValue(args, '--since') ?? input?.since,
+      until: optionValue(args, '--until') ?? input?.until,
+      group_by: optionValue(args, '--group-by') ?? input?.group_by,
+      top_n: topN,
+      team_id: optionValue(args, '--team') ?? input?.team_id
+    }),
+    sideEffect: false,
+    retry: 'bounded'
+  });
+}
+
+async function validateMemoryRelationships(args, io) {
+  assertKnownOptions(args, ['--id', '--limit', '--cursor', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  const input = await readJsonInput(args, io);
+  assertNoUnknownInputFields(input, ['memory_id', 'limit', PAGINATION_CURSOR_FIELD]);
+  rejectInputFlagConflicts(input, [['--id', 'memory_id'], ['--limit', 'limit'], ['--cursor', PAGINATION_CURSOR_FIELD]], args);
+  const positionalId = singlePositional(args, 'memory relationships');
+  const flagId = optionValue(args, '--id');
+  if (positionalId && flagId) throw new UsageError('Memory ID cannot be supplied both positionally and via --id.');
+  if ((positionalId || flagId) && input?.memory_id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally/via flags and in --input.');
+  const memoryId = positionalId ?? flagId ?? input?.memory_id;
+  if (typeof memoryId !== 'string' || !memoryId.trim()) throw new UsageError('memory relationships requires a logical memory ID.');
+  optionalRange(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 100);
+}
+
+async function memoryRelationships(args, io, context) {
+  const input = await readJsonInput(args, io);
+  const memoryId = (singlePositional(args, 'memory relationships') ?? optionValue(args, '--id') ?? input?.memory_id).trim();
+  const limit = optionalRange(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 100);
+  const response = await context.client.request({
+    method: 'GET',
+    path: `/v1/memories/${encodeURIComponent(memoryId)}/relationships`,
+    query: compact({
+      limit,
+      cursor: optionValue(args, '--cursor') ?? input?.cursor
+    }),
+    sideEffect: false,
+    retry: 'bounded'
+  });
+  return {
+    data: { memory_id: memoryId, ...(response.data && typeof response.data === 'object' ? response.data : { items: [] }) },
+    meta: { nextCursor: response.data?.next_cursor ?? response.nextCursor ?? null }
+  };
 }
 
 async function memoryDelete(args, io, context) {
   const input = await readJsonInput(args, io);
   const memoryId = singlePositional(args, 'memory delete') ?? optionValue(args, '--id') ?? input?.id;
   const reason = optionValue(args, '--reason') ?? input?.reason;
+  const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
   await confirmRemoteAction(args, io, `Soft-delete memory ${memoryId}?`, `Confirmation required to soft-delete memory ${memoryId}; rerun with --yes.`);
   const body = { mode: 'soft_delete' };
   if (typeof reason === 'string' && reason.trim()) {
@@ -164,15 +446,16 @@ async function memoryDelete(args, io, context) {
     method: 'POST',
     path: `/v1/memories/${encodeURIComponent(memoryId)}/forget`,
     body,
+    idempotencyKey,
     sideEffect: true
   });
 }
 
 async function validateMemoryDelete(args, io) {
-  assertKnownOptions(args, ['--id', '--reason', '--yes', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--id', '--reason', '--idempotency-key', '--yes', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['id', 'reason']);
-  rejectInputFlagConflicts(input, [['--id', 'id'], ['--reason', 'reason']], args);
+  assertNoUnknownInputFields(input, ['id', 'reason', 'idempotency_key']);
+  rejectInputFlagConflicts(input, [['--id', 'id'], ['--reason', 'reason'], ['--idempotency-key', 'idempotency_key']], args);
   const positionalId = singlePositional(args, 'memory delete');
   const flagId = optionValue(args, '--id');
   if (positionalId && flagId) throw new UsageError('Memory ID cannot be supplied both positionally and via --id.');
@@ -184,6 +467,7 @@ async function validateMemoryDelete(args, io) {
 async function memoryRestore(args, io, context) {
   const input = await readJsonInput(args, io);
   const memoryId = singlePositional(args, 'memory restore') ?? optionValue(args, '--id') ?? input?.id;
+  const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
   await confirmRemoteAction(args, io, `Restore memory ${memoryId}?`, `Confirmation required to restore memory ${memoryId}; rerun with --yes.`);
   const reason = optionValue(args, '--reason') ?? input?.reason;
   const body = {};
@@ -195,6 +479,7 @@ async function memoryRestore(args, io, context) {
       method: 'POST',
       path: `/v1/memories/${encodeURIComponent(memoryId)}/restore`,
       body,
+      idempotencyKey,
       sideEffect: true
     });
   } catch (error) {
@@ -211,10 +496,10 @@ async function memoryRestore(args, io, context) {
 }
 
 async function validateMemoryRestore(args, io) {
-  assertKnownOptions(args, ['--id', '--reason', '--yes', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--id', '--reason', '--idempotency-key', '--yes', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
-  assertNoUnknownInputFields(input, ['id', 'reason']);
-  rejectInputFlagConflicts(input, [['--id', 'id'], ['--reason', 'reason']], args);
+  assertNoUnknownInputFields(input, ['id', 'reason', 'idempotency_key']);
+  rejectInputFlagConflicts(input, [['--id', 'id'], ['--reason', 'reason'], ['--idempotency-key', 'idempotency_key']], args);
   const positionalId = singlePositional(args, 'memory restore');
   const flagId = optionValue(args, '--id');
   if (positionalId && flagId) throw new UsageError('Memory ID cannot be supplied both positionally and via --id.');
@@ -270,6 +555,10 @@ async function memoryList(args, io, context) {
     return true;
   }
 
+  const sortBy = optionValue(args, '--sort-by') ?? input?.sort_by;
+  const sortOrder = optionValue(args, '--sort-order') ?? input?.sort_order;
+  const sortQuery = compact({ sort_by: sortBy, sort_order: sortOrder });
+
   // Adaptive page fetcher: default limit 100, halves on RESPONSE_TOO_LARGE down to 25
   async function fetchPageAdaptive(baseQuery, requestedLimit = 100) {
     let currentLimit = requestedLimit;
@@ -280,7 +569,7 @@ async function memoryList(args, io, context) {
           path: '/v1/memories',
           retry: 'bounded',
           sideEffect: false,
-          query: { ...baseQuery, limit: currentLimit }
+          query: { ...sortQuery, ...baseQuery, limit: currentLimit }
         });
         const memories = res?.data?.memories ?? (Array.isArray(res?.data) ? res.data : []);
         const total = res?.data?.total;
@@ -518,14 +807,14 @@ async function memoryList(args, io, context) {
 async function validateMemoryList(args, io) {
   assertKnownOptions(args, [
     '--path-prefix', '--project', '--exact-path',
-    '--query', '--filter', '--type', '--all',
+    '--query', '--filter', '--type', '--sort-by', '--sort-order', '--all',
     '--limit', '--offset',
-    '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json'
+    '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json'
   ]);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, [
     'path_prefix', 'project', 'exact_path',
-    'query', 'filter', 'type', 'all',
+    'query', 'filter', 'type', 'sort_by', 'sort_order', 'all',
     'limit', 'offset'
   ]);
   rejectInputFlagConflicts(input, [
@@ -534,9 +823,15 @@ async function validateMemoryList(args, io) {
     ['--query', 'query'],
     ['--filter', 'filter'],
     ['--type', 'type'],
+    ['--sort-by', 'sort_by'],
+    ['--sort-order', 'sort_order'],
     ['--limit', 'limit'],
     ['--offset', 'offset']
   ], args);
+  const sortOrder = optionValue(args, '--sort-order') ?? input?.sort_order;
+  if (sortOrder !== undefined && !['asc', 'desc'].includes(String(sortOrder).toLowerCase())) {
+    throw new UsageError('--sort-order must be asc or desc.');
+  }
 
   const pathPrefix = optionValue(args, '--path-prefix') ?? input?.path_prefix;
   const project = optionValue(args, '--project') ?? input?.project;
@@ -868,11 +1163,14 @@ async function runServiceCommand(command, args, io, handler, validate = null) {
 
 function singlePositional(args, command) {
   const optionsWithValue = new Set([
-    '--input', '--content', '--path', '--bucket', '--scope', '--team', '--limit',
+    '--input', '--content', '--file', '--path', '--bucket', '--scope', '--team', '--limit',
     '--max-tokens', '--max-items', '--state-key', '--current-task', '--next-action',
     '--blocked-reason', '--ttl-seconds', '--snapshot-id', '--base-url', '--url',
     '--timeout-ms', '--deadline', '--keyword', '--exact', '--path-prefix',
-    '--project', '--query', '--filter', '--type', '--offset', '--id', '--reason',
+    '--project', '--query', '--filter', '--type', '--memory-type', '--metadata',
+    '--semantic-key', '--expires-at', '--expected-version', '--if-match',
+    '--idempotency-key', '--sort-by', '--sort-order', '--status', '--source',
+    '--group-by', '--top-n', '--cursor', '--offset', '--id', '--reason',
     ...CONTEXT_RECALL_TIME_FILTER_KNOWN_OPTIONS
   ]);
   const values = [];

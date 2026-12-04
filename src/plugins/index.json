@@ -5,9 +5,9 @@
     "label": "OpenClaw Memory Plugin",
     "repo": "yonro/xmemo-openclaw-memory",
     "kind": "native-cli",
-    "version": "1.0.18",
-    "tag": "v1.0.18",
-    "commit": "e22df8a1981c522469b1b620d64097d995beb432",
+    "version": "1.1.1",
+    "tag": "v1.1.1",
+    "commit": "b9f72a83c54ce9c0aed37987565a5aa78778fee9",
     "detect": {
       "command": "openclaw",
       "args": ["--version"]
@@ -16,7 +16,7 @@
       "openclaw",
       "plugins",
       "install",
-      "clawhub:@xmemo/openclaw-memory@1.0.18"
+      "clawhub:@xmemo/openclaw-memory@1.1.1"
     ],
     "update": [
       "openclaw",
@@ -38,9 +38,9 @@
     "label": "Hermes XMemo Memory Provider",
     "repo": "yonro/hermes-xmemo-plugin",
     "kind": "native-cli",
-    "version": "1.1.3",
-    "tag": "v1.1.3",
-    "commit": "30fe1bc20a4c9ac7e24195f4946750f4f7e41eaa",
+    "version": "1.2.1",
+    "tag": "v1.2.1",
+    "commit": "499a383778647e897d30db3e92e8c8ad4397c799",
     "detect": {
       "command": "hermes",
       "args": ["--version"]
@@ -56,7 +56,7 @@
       "-m",
       "pip",
       "install",
-      "hermes-xmemo==1.1.3"
+      "hermes-xmemo==1.2.1"
     ],
     "verify": {
       "command": "hermes",
@@ -79,8 +79,8 @@
     "repo": "yonro/xmemo-deepseek-plugin",
     "kind": "native-cli",
     "requiresProfile": true,
-    "version": null,
-    "tag": null,
+    "version": "0.1.0",
+    "tag": "v0.1.0",
     "commit": "eabf1fb53edc4c143e70e58e288dfb1748695538",
     "detect": {
       "command": "dsh",
@@ -99,7 +99,7 @@
       "args": ["--dump-config"]
     },
     "docs": "https://github.com/yonro/xmemo-deepseek-plugin",
-    "note": "unpinned (host does not document versions); requires --profile <name>",
+    "note": "published npm package dsh-xmemo@0.1.0; requires --profile <name>",
     "status": "preview",
     "clientId": null
   },
@@ -227,7 +227,7 @@
     "docs": "https://github.com/yonro/xmemo-vscode",
     "note": "not yet published on Marketplace / Open VSX",
     "status": "preview",
-    "clientId": null
+    "clientId": "vscode"
   },
   {
     "id": "chatgpt-codex",

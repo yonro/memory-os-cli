@@ -26,6 +26,10 @@ test('offline stdio tools/list exposes current full/free XMemo tools', async () 
     'update_memory',
     'explain_memory',
     'restore_memory',
+    'memory_relationships',
+    'link_memories',
+    'update_memory_relationship',
+    'remove_memory_relationship',
     'add_expense',
     'list_ledger_transactions',
     'get_monthly_ledger_summary',
@@ -44,7 +48,12 @@ test('offline stdio tools/list exposes current full/free XMemo tools', async () 
     'get_project_context',
     'get_project_summary',
     'project',
-    'open_project_workspace'
+    'open_project_workspace',
+    'search_knowledge',
+    'save_cloud_skill',
+    'recall_cloud_skill',
+    'dream_view',
+    'dream_action'
   ]);
   assert.equal(names.includes('forget_memory'), false);
   assert.equal(names.includes('redact_memory'), false);
@@ -233,25 +242,29 @@ test('offline stdio tools/list defines 8 temporal and semantic parameters on rec
   }
 });
 
-test('offline stdio tools/list exposes updated v0.4.496 static tool schemas and annotations', async () => {
+test('offline stdio tools/list exposes updated v0.4.500 static tool schemas and annotations', async () => {
   const response = await callStdioToolsList();
   const tools = new Map(response.result.tools.map((tool) => [tool.name, tool]));
 
   const otherToolExpectations = {
     get_mcp_identity: { propertyCount: 0, required: [] },
-    remember: { propertyCount: 3, required: ['content', 'path'] },
+    remember: { propertyCount: 15, required: ['content', 'path'] },
     search_memory: { propertyCount: 10, required: ['query'] },
     read_memory: { propertyCount: 6, required: ['memory_id'] },
-    memory_stats: { propertyCount: 0, required: [] },
+    memory_stats: { propertyCount: 8, required: [] },
     memory_overview: { propertyCount: 8, required: [] },
     memory_activity: { propertyCount: 4, required: [] },
-    update_memory: { propertyCount: 4, required: ['memory_id'] },
+    update_memory: { propertyCount: 13, required: ['memory_id'] },
     explain_memory: { propertyCount: 2, required: ['memory_id'] },
     restore_memory: { propertyCount: 2, required: ['memory_id'] },
+    memory_relationships: { propertyCount: 3, required: ['memory_id'] },
+    link_memories: { propertyCount: 3, required: ['from_memory_id', 'to_memory_id'] },
+    update_memory_relationship: { propertyCount: 4, required: ['memory_id', 'relationship_id', 'edge_kind', 'expected_version'] },
+    remove_memory_relationship: { propertyCount: 3, required: ['memory_id', 'relationship_id', 'expected_version'] },
     add_expense: { propertyCount: 18, required: ['item', 'amount'] },
     list_ledger_transactions: { propertyCount: 2, required: [] },
     get_monthly_ledger_summary: { propertyCount: 1, required: [] },
-    forget: { propertyCount: 2, required: [] },
+    forget: { propertyCount: 7, required: [] },
     create_memory_todo: { propertyCount: 2, required: ['content'] },
     list_memory_todos: { propertyCount: 2, required: [] },
     complete_memory_todo: { propertyCount: 1, required: ['todo_id'] },
@@ -266,7 +279,12 @@ test('offline stdio tools/list exposes updated v0.4.496 static tool schemas and 
     open_todo_board: { propertyCount: 8, required: [] },
     project: { propertyCount: 36, required: ['action'] },
     todo: { propertyCount: 19, required: ['action'] },
-    ledger: { propertyCount: 23, required: ['action'] }
+    ledger: { propertyCount: 23, required: ['action'] },
+    search_knowledge: { propertyCount: 9, required: [] },
+    save_cloud_skill: { propertyCount: 7, required: [] },
+    recall_cloud_skill: { propertyCount: 5, required: [] },
+    dream_view: { propertyCount: 5, required: [] },
+    dream_action: { propertyCount: 6, required: ['action', 'item_id'] }
   };
 
   for (const [name, expected] of Object.entries(otherToolExpectations)) {

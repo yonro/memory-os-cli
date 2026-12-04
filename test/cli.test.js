@@ -530,7 +530,7 @@ test('mcp list exposes supported clients without token values', async () => {
 
   assert.equal(result.code, 0);
   const clients = JSON.parse(result.stdout);
-  assert.deepEqual(clients.map((client) => client.id), ['codex', 'grok', 'cursor', 'gemini-cli', 'antigravity', 'antigravity-ide', 'antigravity2', 'antigravity-cli', 'windsurf', 'cline', 'continue', 'claude-desktop', 'openclaw', 'kiro', 'kimi-code', 'zed', 'jetbrains', 'opencode', 'hermes', 'qwen', 'trae', 'trae-solo', 'claude-code', 'copilot-cli', 'muse-code']);
+  assert.deepEqual(clients.map((client) => client.id), ['codex', 'grok', 'cursor', 'gemini-cli', 'antigravity', 'antigravity-ide', 'antigravity2', 'antigravity-cli', 'windsurf', 'cline', 'continue', 'claude-desktop', 'openclaw', 'kiro', 'kimi-code', 'zed', 'jetbrains', 'opencode', 'hermes', 'qwen', 'trae', 'trae-solo', 'claude-code', 'copilot-cli', 'muse-code', 'vscode']);
   assert.doesNotMatch(result.stdout, /secret-token-that-must-not-leak/);
 });
 
@@ -1960,7 +1960,7 @@ test('setup openclaw installs native plugin and skill without hosted MCP by defa
   assert.equal(plan.selectedClient.mcp.written, false);
   assert.equal(plan.selectedClient.status.connected, true);
   assert.deepEqual(calls.map((call) => call.args), [
-    ['plugins', 'install', 'clawhub:@xmemo/openclaw-memory@1.0.18'],
+    ['plugins', 'install', 'clawhub:@xmemo/openclaw-memory@1.1.1'],
     ['skills', 'install', '@xmemo/xmemo', '--version', PINNED_OPENCLAW_SKILL_VERSION],
     ['xmemo', 'status', '--json']
   ]);

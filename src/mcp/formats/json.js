@@ -51,7 +51,8 @@ function toJsonDefinition(client) {
     defaultIdentityId: client.mcp.defaultIdentityId,
     mergeExperimentalModelContextProtocolServers: Boolean(client.mcp.mergeExperimentalModelContextProtocolServers),
     requiredTopLevel: client.mcp.requiredTopLevel,
-    extra: client.mcp.extra
+    extra: client.mcp.extra,
+    omitIdentityHeaders: Boolean(client.mcp.omitIdentityHeaders)
   };
 }
 
@@ -126,6 +127,9 @@ function sectionConfig(sectionName, serverConfig) {
 }
 
 function serverConfigFromDefinition(definition, mcpUrl, identity, options = {}) {
+  if (definition.id === 'cursor' && options.auth === 'oauth') {
+    return { type: 'http', url: mcpUrl };
+  }
   if (definition.id === 'kiro') {
     const auth = options.auth ?? 'oauth';
     if (!['oauth', 'key'].includes(auth)) throw new UsageError('Kiro --auth must be oauth or key.');
@@ -178,6 +182,9 @@ function serverConfigFromDefinition(definition, mcpUrl, identity, options = {}) 
 }
 
 function headersForDefinition(definition, identity) {
+  if (definition.omitIdentityHeaders) {
+    return undefined;
+  }
   if (definition.id === 'muse-code') {
     const headers = {};
     if (identity?.agentId && !identity.agentId.includes('${')) {

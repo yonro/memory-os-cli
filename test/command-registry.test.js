@@ -32,7 +32,7 @@ test('CLI-00 unlocks MOS-01 Cloud Skill writes and registers render + Dream subc
 });
 
 test('CLI-00 records current routes and side-effect policy', () => {
-  assert.equal(SERVICE_CONTRACT_VERSION, 'memory-os-openapi@2026-11-30');
+  assert.equal(SERVICE_CONTRACT_VERSION, 'memory-os-openapi@2026-12-04');
   assert.equal(commandSpec('memory.search').path, '/api/v1/recall');
   assert.equal(commandSpec('context.recall').sideEffect, false);
   assert.equal(commandSpec('context.recall').method, 'POST');

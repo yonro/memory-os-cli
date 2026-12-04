@@ -25,7 +25,7 @@ export const COMMAND_FLAGS = {
   read: new Set(['id', 'offset', 'limit', 'bucket', 'scope']),
   relationships: new Set(['id', 'limit', 'cursor']),
   restore: new Set(['id', 'reason', 'confirm']),
-  update: new Set(['id', 'content', 'path', 'metadata', 'bucket', 'scope', 'memory-type', 'memory_type']),
+  update: new Set(['id', 'content', 'path', 'metadata', 'bucket', 'scope', 'memory-type', 'memory_type', 'semantic-key', 'semantic_key', 'expires-at', 'expires_at', 'expected-version', 'expected_version']),
   forget: new Set(['id', 'reason', 'confirm']),
   'ledger-list': new Set(['limit', 'offset', 'currency', 'from', 'to', 'category', 'min-amount', 'max-amount', 'type', 'month']),
   'ledger-summary': new Set(['months', 'currency', 'type']),
@@ -37,7 +37,7 @@ export const COMMAND_FLAGS = {
   'knowledge-search': new Set(['query', 'base', 'knowledge-base-id', 'knowledge_base_id', 'limit', 'cursor', 'mode', 'alpha', 'k', 'team', 'team-id', 'team_id', 'scope']),
   'search-knowledge': new Set(['query', 'base', 'knowledge-base-id', 'knowledge_base_id', 'limit', 'cursor', 'mode', 'alpha', 'k', 'team', 'team-id', 'team_id', 'scope']),
   stats: new Set(['scope', 'path', 'bucket', 'memory-type', 'memory_type', 'status', 'source', 'since', 'until', 'group-by', 'group_by', 'top-n', 'top_n', 'team-id', 'team_id']),
-  remember: new Set(['content', 'file', 'path', 'metadata', 'logic_path', 'bucket', 'scope', 'team_id']),
+  remember: new Set(['content', 'file', 'path', 'metadata', 'logic_path', 'bucket', 'scope', 'team_id', 'memory-type', 'memory_type', 'semantic-key', 'semantic_key', 'expires-at', 'expires_at', 'dedupe', 'create-project', 'create_project']),
   recall: new Set(['query', 'limit', 'threshold', 'path', 'bucket', 'scope', 'team_id', 'memory_type', 'explain', 'prefer_working', 'since', 'until', 'time_order', 'owner_timezone', 'reference_time', 'temporal_axis_mode', 'query_mode', 'expand-documents', 'expand_documents']),
   search: new Set(['query', 'limit', 'threshold', 'path', 'bucket', 'scope', 'team_id', 'memory_type', 'explain', 'prefer_working', 'since', 'until', 'time_order', 'owner_timezone', 'reference_time', 'temporal_axis_mode', 'query_mode', 'expand-documents', 'expand_documents']),
   'save-state': new Set(['key', 'state_key', 'content', 'current_task', 'next_action', 'blocked_reason', 'ttl_seconds', 'bucket', 'scope']),
@@ -62,3 +62,37 @@ export const AUTH_FLAGS = {
   'claim-confirm': new Set(),
   'claim-deny': new Set(),
 };
+
+export const BOOL_FLAGS = new Set([
+  'json', 'terminal', 'no-json', 'plain', 'verify', 'compact', 'help', 'version',
+  'check', 'allow-plaintext', 'from-stdin', 'anonymous', 'revoke-environment-token',
+  'expand-documents', 'expand_documents', 'if-unset', 'if_unset', 'latest',
+]);
+
+export const REQUIRED_FLAGS = {
+  read: ['id'], relationships: ['id'], update: ['id'], forget: ['id'], restore: ['id'], remember: ['content|file'],
+  recall: ['query'], search: ['query'], 'recall-context': ['query'],
+  'knowledge-search': ['query'], 'search-knowledge': ['query'],
+  'todo-add': ['content'], 'todo-done': ['id|todo_id'], 'expense-add': ['item', 'amount'], 'expense-delete': ['id'], 'ledger-delete': ['id'],
+  'cloud-skill-show': ['id|slug'], 'cloud-skill-render': ['id|slug'],
+};
+
+const HYPHEN_TO_SNAKE_FLAGS = [
+  ['semantic-key', 'semantic_key'],
+  ['expires-at', 'expires_at'],
+  ['expected-version', 'expected_version'],
+  ['create-project', 'create_project'],
+];
+
+export function normalizeMemoryFlagAliases(command, flags) {
+  for (const [h, u] of HYPHEN_TO_SNAKE_FLAGS) {
+    if (flags[h] !== undefined) {
+      flags[u] = flags[h];
+      delete flags[h];
+    }
+  }
+  if (command === 'remember' && flags['memory-type'] !== undefined) {
+    flags.memory_type = String(flags['memory-type']).trim();
+    delete flags['memory-type'];
+  }
+}

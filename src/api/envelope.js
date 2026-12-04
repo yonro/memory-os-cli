@@ -11,7 +11,10 @@ export function successEnvelope(command, data, meta = {}) {
       readReceipt: meta.readReceipt ?? null,
       warnings: Array.isArray(meta.warnings) ? meta.warnings : [],
       nextCursor: meta.nextCursor ?? null,
-      ...(meta.uploadManifest ? { uploadManifest: meta.uploadManifest } : {})
+      ...(meta.uploadManifest ? { uploadManifest: meta.uploadManifest } : {}),
+      ...(meta.etag ? { etag: meta.etag } : {}),
+      ...(meta.requestId ? { requestId: meta.requestId } : {}),
+      ...(meta.idempotencyReplayed !== undefined ? { idempotencyReplayed: meta.idempotencyReplayed } : {})
     },
     error: null
   };

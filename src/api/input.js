@@ -59,7 +59,12 @@ export function optionalBooleanInput(input, key) {
 
 export function assertKnownOptions(args, allowed) {
   const allowedSet = new Set([...allowed, '--deadline']);
-  const booleanOnlyFlags = new Set(['--json', '--yes', '--wait', '--publish', '--draft', '--include-knowledge', '--prefer-working', '--allow-legacy-credential', '--preview', '--apply', '--dry-run', '--expand-documents', '--all', '--exact-path']);
+  const booleanOnlyFlags = new Set([
+    '--json', '--yes', '--wait', '--publish', '--draft', '--include-knowledge',
+    '--prefer-working', '--allow-legacy-credential', '--preview', '--apply',
+    '--dry-run', '--expand-documents', '--all', '--exact-path',
+    '--dedupe', '--no-dedupe', '--create-project', '--no-durable-context', '--latest'
+  ]);
   const optionalValueFlags = new Set(['--services']);
   const optionsWithValue = new Set([...allowedSet].filter((option) => !booleanOnlyFlags.has(option) && !optionalValueFlags.has(option)));
   const seen = new Set();
