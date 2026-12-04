@@ -11,7 +11,7 @@ process.stderr?.on?.('error', handleEpipe);
 
 const interruptController = new AbortController();
 const firstCommandArg = process.argv.slice(2).find((arg) => arg && !arg.startsWith('-'));
-const serviceCommand = ['memory', 'context', 'state', 'restart', 'knowledge', 'dream', 'cloud-skill'].includes(firstCommandArg)
+const serviceCommand = ['memory', 'project', 'account', 'context', 'state', 'restart', 'knowledge', 'dream', 'cloud-skill'].includes(firstCommandArg)
   || (firstCommandArg === 'doctor' && process.argv.includes('--services'));
 const interrupt = () => interruptController.abort();
 if (serviceCommand) process.once('SIGINT', interrupt);

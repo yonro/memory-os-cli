@@ -109,15 +109,16 @@ export async function extractSkillVersionFromDirectory(targetDir) {
   return null;
 }
 
-export function clientSkillBackupDir(clientId, env) {
+export function clientSkillBackupDir(clientId, env, options = {}) {
   const home = userHome(env);
-  return path.join(home, '.xmemo', 'backups', 'skills', clientId, 'xmemo-memory');
+  const scopeSegment = options.project ? `${clientId}-project` : clientId;
+  return path.join(home, '.xmemo', 'backups', 'skills', scopeSegment, 'xmemo-memory');
 }
 
 export async function backupSkillDirectory(targetDir, options = {}) {
   let backupDir;
   if (options.clientId) {
-    backupDir = clientSkillBackupDir(options.clientId, options.env);
+    backupDir = clientSkillBackupDir(options.clientId, options.env, { project: Boolean(options.project) });
   } else {
     const home = userHome(options.env);
     backupDir = path.join(home, '.xmemo', 'backups', 'skills', 'custom', path.basename(targetDir));
@@ -747,7 +748,7 @@ async function clientSkillInstall(options, cwd, io) {
           target: t.target,
           exists: t.exists,
           existingVersion: t.existingVersion,
-          backup: t.exists ? clientSkillBackupDir(t.client.id, io.env) : null
+          backup: t.exists ? clientSkillBackupDir(t.client.id, io.env, { project: Boolean(t.project) }) : null
         }))
       }, null, 2));
       return 0;
@@ -755,7 +756,7 @@ async function clientSkillInstall(options, cwd, io) {
 
     for (const t of targets) {
       if (t.exists) {
-        const backupPath = clientSkillBackupDir(t.client.id, io.env);
+        const backupPath = clientSkillBackupDir(t.client.id, io.env, { project: Boolean(t.project) });
         writeLine(io.stdout, `Would backup ${t.target} to ${backupPath}`);
       }
       writeLine(io.stdout, `Would install XMemo Skill ${spec} to ${t.target}`);
@@ -871,7 +872,7 @@ async function clientSkillInstall(options, cwd, io) {
     // Backup existing directories outside the agent skills directory
     for (const t of targets) {
       if (t.exists && options.force) {
-        t.backup = await backupSkillDirectory(t.target, { clientId: t.client.id, env: io.env });
+        t.backup = await backupSkillDirectory(t.target, { clientId: t.client.id, env: io.env, project: Boolean(t.project) });
       }
     }
 
@@ -1268,7 +1269,7 @@ export async function skillRemove(args, io) {
     }
   }
 
-  const backupDir = clientSkillBackupDir(client.id, io.env);
+  const backupDir = clientSkillBackupDir(client.id, io.env, { project });
   const backupExists = await fs.stat(backupDir).then((s) => s.isDirectory()).catch(() => false);
 
   await fs.rm(targetPath, { recursive: true, force: true });

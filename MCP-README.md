@@ -45,9 +45,13 @@ The XMemo MCP server provides a comprehensive tool suite (the exact active tool 
 | `get_mcp_identity` | Verify connection status, account identity, and active agent | [Agent Identity](https://docs.xmemo.dev/docs/concepts/agent-identity) |
 | `remember` | Store a durable memory (facts, preferences, decisions) | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
 | `recall` | Retrieve the most relevant memories for the current query | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
+| `search_memory` | Keyword, path-prefix, and metadata filter search over memories | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
 | `recall_context` | Build structured memory context packs bounded by token budget | [`/docs/tools/recall-context`](https://docs.xmemo.dev/docs/tools/recall-context) |
 | `read_memory` | Read full or windowed content and lifecycle metadata of a memory or document | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `memory_overview` | Inspect high-level workspace memory overview and summary | [Memory Model](https://docs.xmemo.dev/docs/concepts/memory-model) |
+| `memory_activity` | Inspect recent memory activity and mutation feed | [Memory Model](https://docs.xmemo.dev/docs/concepts/memory-model) |
 | `memory_stats` | Inspect aggregate memory statistics | [Memory Model](https://docs.xmemo.dev/docs/concepts/memory-model) |
+| `list_memory_versions` | List historical versions of a specific memory record | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `update_memory` | Modify contents or metadata of an existing memory | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
 | `memory_relationships` | List directed relationships linked to a memory | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `link_memories` | Create a directed relationship between two memories | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
@@ -61,14 +65,23 @@ The XMemo MCP server provides a comprehensive tool suite (the exact active tool 
 | `recall_cloud_skill` | List, inspect, or render Cloud Skills | [Cloud Skills](https://docs.xmemo.dev/docs/concepts/cloud-skills) |
 | `dream_view` | Inspect Dream consolidation settings, runs, digests, and feed | [Dream Reflection](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
 | `dream_action` | Trigger, apply, or cancel Dream consolidation runs | [Dream Reflection](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
+| `todo` | Unified TODO query and lifecycle management tool | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
+| `open_todo_board` | Open interactive TODO Board MCP App view | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `create_memory_todo` | Create memory-linked TODO items and follow-ups | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `list_memory_todos` | List active TODO items | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `complete_memory_todo` | Mark a TODO item as completed | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
+| `ledger` | Unified ledger query and transaction management tool | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
+| `open_ledger` | Open interactive Ledger MCP App view | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `add_expense` | Record operational expenses and ledger entries | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `list_ledger_transactions` | List ledger entries and transactions | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `get_monthly_ledger_summary` | Aggregate monthly expense summaries by currency | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `update_state` | Save working state across long-running tasks | [Handoff Guide](https://docs.xmemo.dev/docs/guides/resume-and-handoff) |
+| `get_timeline` | Retrieve chronological session and memory timeline events | [Handoff Guide](https://docs.xmemo.dev/docs/guides/resume-and-handoff) |
+| `record_event` | Record an operational or session timeline event | [Handoff Guide](https://docs.xmemo.dev/docs/guides/resume-and-handoff) |
 | `get_project_context` | Build project-scoped durable memory context | [Projects](https://docs.xmemo.dev/docs/concepts/projects) |
+| `get_project_summary` | Retrieve structured summary for a project | [Projects](https://docs.xmemo.dev/docs/concepts/projects) |
+| `project` | Unified project workspace query and mutation tool | [Projects](https://docs.xmemo.dev/docs/concepts/projects) |
+| `open_project_workspace` | Open interactive Project Workspace MCP App view | [Projects](https://docs.xmemo.dev/docs/concepts/projects) |
 
 ### Prompts & Resources
 

@@ -923,6 +923,7 @@ export const CLIENT_REGISTRY = [
       serverKind: 'http',
       urlKey: 'url',
       authentication: 'oauth',
+      rejectDualMcpServersKeys: true,
       requiredTopLevel: { schema_version: 1 },
       extra: {
         type: 'streamable-http',
@@ -949,10 +950,7 @@ export const CLIENT_REGISTRY = [
     mcp: {
       configKind: 'json',
       defaultConfigPath: defaultVscodeConfigPath,
-      configPathCandidates: (env) => {
-        const mcpPath = defaultVscodeConfigPath(env);
-        return [mcpPath, path.join(path.dirname(mcpPath), 'settings.json')];
-      },
+      configPathCandidates: (env) => [defaultVscodeConfigPath(env)],
       buildSnippet: (mcpUrl, identity, options = {}) =>
         jsonClientSnippet('vscode', mcpUrl, identity, options),
       writeConfig: (configPath, mcpUrl, identity, options = {}) =>
@@ -970,7 +968,16 @@ export const CLIENT_REGISTRY = [
     skillDir: null,
     pluginId: 'vscode',
     doctor: null,
-    detect: async (env, options = {}) => detectClientByCandidates('vscode', env, options)
+    detect: async (env, options = {}) => {
+      const primary = await detectClientByCandidates('vscode', env, options);
+      if (primary.detected) return primary;
+      const mcpPath = defaultVscodeConfigPath(env);
+      const settingsPath = path.join(path.dirname(mcpPath), 'settings.json');
+      if (await fileExists(settingsPath)) {
+        return { detected: true, path: mcpPath };
+      }
+      return { detected: false };
+    }
   }
 ];
 

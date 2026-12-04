@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
-import { hasFlag, optionValue, parseIntegerInRange, parsePositiveInteger } from '../core/args.js';
+import { encodePathSegment, hasFlag, optionValue, parseIntegerInRange, parsePositiveInteger } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
 import { booleanInput, PAGINATION_CURSOR_FIELD, readJsonInput, rejectInputFlagConflicts } from '../api/input.js';
@@ -38,21 +38,25 @@ export async function knowledgeCommand(args, io) {
 }
 
 async function addKnowledge(args, io, context) {
-  assertKnownOptions(args, ['--base', '--create-base', '--title', '--text', '--file', '--document', '--document-version', '--team', '--publish', '--yes', '--wait-timeout', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--base', '--create-base', '--title', '--text', '--file', '--document', '--document-version', '--team', '--publish', '--yes', '--wait-timeout', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['knowledge_base_id', 'title', 'content', 'document_id', 'document_version', 'team_id', 'publish']);
   rejectInputFlagConflicts(input, [['--base', 'knowledge_base_id'], ['--title', 'title'], ['--text', 'content'], ['--document', 'document_id'], ['--document-version', 'document_version'], ['--team', 'team_id'], ['--publish', 'publish']], args);
   const explicitBaseId = optionValue(args, '--base') ?? input?.knowledge_base_id;
   const createBaseName = optionValue(args, '--create-base');
   if (explicitBaseId && createBaseName) throw new UsageError('--base and --create-base are mutually exclusive.');
-  let knowledgeBaseId = explicitBaseId ?? (!createBaseName ? io.env.XMEMO_KNOWLEDGE_BASE_ID : null);
+  if (explicitBaseId) encodePathSegment(String(explicitBaseId).trim(), 'knowledge base ID');
+  let knowledgeBaseId = explicitBaseId ? String(explicitBaseId).trim() : (!createBaseName ? io.env.XMEMO_KNOWLEDGE_BASE_ID : null);
+  if (knowledgeBaseId) encodePathSegment(String(knowledgeBaseId).trim(), 'knowledge base ID');
   let createdBase = null;
   const title = optionValue(args, '--title') ?? input?.title ?? 'Untitled knowledge item';
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   const publish = hasFlag(args, '--publish') || booleanInput(input, 'publish');
   const text = optionValue(args, '--text') ?? input?.content;
   const filePath = optionValue(args, '--file');
-  const documentId = optionValue(args, '--document') ?? input?.document_id;
+  const rawDocumentId = optionValue(args, '--document') ?? input?.document_id;
+  const documentId = rawDocumentId ? String(rawDocumentId).trim() : null;
+  if (documentId) encodePathSegment(documentId, 'document ID');
   parseIntegerInRange(optionValue(args, '--wait-timeout') ?? 120000, '--wait-timeout', { min: 1, max: 2_147_483_647 });
   if ([Boolean(text), Boolean(filePath), Boolean(documentId)].filter(Boolean).length !== 1) {
     throw new UsageError('knowledge add requires exactly one of --text, --file, or --document.');
@@ -76,10 +80,10 @@ async function addKnowledge(args, io, context) {
     knowledgeBaseId = await selectKnowledgeBase(context, io, teamId, hasFlag(args, '--json'));
   }
   if (knowledgeBaseId && (preparedDocument || (!explicitBaseId && io.env.XMEMO_KNOWLEDGE_BASE_ID))) {
-    await context.client.request({ method: 'GET', path: `/api/v1/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}`, query: compact({ team_id: teamId }), retry: 'bounded' });
+    await context.client.request({ method: 'GET', path: `/api/v1/knowledge-bases/${encodePathSegment(String(knowledgeBaseId).trim(), 'knowledge base ID')}`, query: compact({ team_id: teamId }), retry: 'bounded' });
   }
   if (documentId) {
-    const document = (await context.client.request({ method: 'GET', path: `/api/v1/documents/${encodeURIComponent(documentId)}`, query: compact({ bucket: 'private', team_id: teamId }), retry: 'bounded' })).data;
+    const document = (await context.client.request({ method: 'GET', path: `/api/v1/documents/${encodePathSegment(documentId, 'document ID')}`, query: compact({ bucket: 'private', team_id: teamId }), retry: 'bounded' })).data;
     if (document?.extraction_status !== 'succeeded' || document.version !== documentVersion) throw new UsageError('Document must have completed extraction at the requested version before creating a knowledge snapshot.');
   }
   if (publish) await confirmRemoteAction(args, io, 'Publish this knowledge item?');
@@ -103,7 +107,7 @@ async function addKnowledge(args, io, context) {
       if (!Number.isSafeInteger(finalDocument.version) || finalDocument.version < 1) throw new PartialCompletionError('Extracted Document did not return its version; snapshot creation was not attempted.', { data: { document: finalDocument } });
       data = await createFromDocument(context, knowledgeBaseId, finalDocument.document_id, finalDocument.version, title, publish, teamId);
     } else {
-      const response = await context.client.request({ method: 'POST', path: `/api/v1/knowledge-bases/${encodeURIComponent(knowledgeBaseId)}/items`, body: compact({ title, content: preparedText, status: publish ? 'published' : 'draft', team_id: teamId }), sideEffect: true });
+      const response = await context.client.request({ method: 'POST', path: `/api/v1/knowledge-bases/${encodePathSegment(String(knowledgeBaseId).trim(), 'knowledge base ID')}/items`, body: compact({ title, content: preparedText, status: publish ? 'published' : 'draft', team_id: teamId }), sideEffect: true });
       data = response.data;
     }
   } catch (error) {
@@ -120,7 +124,7 @@ async function addKnowledge(args, io, context) {
 }
 
 async function searchKnowledge(args, io, context) {
-  assertKnownOptions(args, ['--base', '--team', '--limit', '--cursor', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--base', '--team', '--limit', '--cursor', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['query', 'knowledge_base_id', 'limit', PAGINATION_CURSOR_FIELD, 'mode', 'alpha', 'query_embedding', 'k', 'team_id', 'scope']);
   rejectInputFlagConflicts(input, [['--base', 'knowledge_base_id'], ['--limit', 'limit'], ['--cursor', PAGINATION_CURSOR_FIELD], ['--team', 'team_id']], args);
@@ -133,24 +137,26 @@ async function searchKnowledge(args, io, context) {
 }
 
 async function readKnowledge(args, io, context) {
-  assertKnownOptions(args, ['--from', '--team', '--offset', '--limit-chars', '--receipt-out', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--from', '--team', '--offset', '--limit-chars', '--receipt-out', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['item_id', 'from', 'team_id', 'offset', 'limit_chars']);
   rejectInputFlagConflicts(input, [['--from', 'from'], ['--team', 'team_id'], ['--offset', 'offset'], ['--limit-chars', 'limit_chars']], args);
   const positionalItemId = positional(args);
   if (positionalItemId && input?.item_id !== undefined) throw new UsageError('Knowledge item ID cannot be supplied both positionally and in --input.');
-  const itemId = positionalItemId ?? input?.item_id;
-  if (!itemId) throw new UsageError('knowledge read requires an item ID.');
+  const rawItemId = positionalItemId ?? input?.item_id;
+  if (typeof rawItemId !== 'string' || !rawItemId.trim()) throw new UsageError('knowledge read requires an item ID.');
+  const itemId = rawItemId.trim();
+  encodePathSegment(itemId, 'item ID');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   const offset = parseIntegerInRange(optionValue(args, '--offset') ?? input?.offset ?? 0, '--offset', { min: 0, max: 2_147_483_647 });
   const limitChars = parseIntegerInRange(optionValue(args, '--limit-chars') ?? input?.limit_chars ?? 100000, '--limit-chars', { min: 1, max: 100000 });
   const fromPath = optionValue(args, '--from') ?? input?.from;
   if (offset > 0 && !fromPath) throw new UsageError('Continuation pages require --from <previous-read.json> to pin the viewed revision.');
   const previous = fromPath ? await readAndValidateReceipt(fromPath, { baseUrl: context.baseUrl, resource: `knowledge-item:${itemId}`, scope: teamId ?? 'personal' }) : null;
-  const item = previous ? { item_id: itemId, current_revision_id: previous.displayedRevision, version: previous.version, status: previous.itemStatus, source_type: previous.sourceType } : (await context.client.request({ method: 'GET', path: `/api/v1/knowledge-items/${encodeURIComponent(itemId)}`, query: compact({ team_id: teamId }), retry: 'bounded' })).data;
+  const item = previous ? { item_id: itemId, current_revision_id: previous.displayedRevision, version: previous.version, status: previous.itemStatus, source_type: previous.sourceType } : (await context.client.request({ method: 'GET', path: `/api/v1/knowledge-items/${encodePathSegment(itemId, 'item ID')}`, query: compact({ team_id: teamId }), retry: 'bounded' })).data;
   const revisionId = previous?.displayedRevision ?? item?.current_revision_id;
   if (!revisionId) throw new ServiceClientError('Knowledge item did not return current_revision_id.', { code: 'INVALID_RESPONSE' });
-  const revisionResponse = await context.client.request({ method: 'GET', path: `/api/v1/knowledge-items/${encodeURIComponent(itemId)}/revisions/${encodeURIComponent(revisionId)}`, query: compact({ offset, limit_chars: limitChars, team_id: teamId }), retry: 'bounded' });
+  const revisionResponse = await context.client.request({ method: 'GET', path: `/api/v1/knowledge-items/${encodePathSegment(itemId, 'item ID')}/revisions/${encodePathSegment(String(revisionId).trim(), 'revision ID')}`, query: compact({ offset, limit_chars: limitChars, team_id: teamId }), retry: 'bounded' });
   const revision = revisionResponse.data;
   const receipt = createReadReceipt({ baseUrl: context.baseUrl, resource: `knowledge-item:${itemId}`, scope: teamId ?? 'personal', revision: revisionId, version: item.version, itemStatus: item.status, content: revision?.canonical_content, sourceType: item.source_type, sourceRef: revision?.source_ref ?? previous?.sourceRef });
   if (optionValue(args, '--receipt-out')) await writeReadReceipt(optionValue(args, '--receipt-out'), receipt);
@@ -158,13 +164,15 @@ async function readKnowledge(args, io, context) {
 }
 
 async function updateKnowledge(args, io, context) {
-  assertKnownOptions(args, ['--from', '--text', '--file', '--document', '--document-version', '--publish', '--yes', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--from', '--text', '--file', '--document', '--document-version', '--publish', '--yes', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['item_id', 'from', 'content', 'document_id', 'document_version', 'team_id', 'publish']);
   rejectInputFlagConflicts(input, [['--from', 'from'], ['--text', 'content'], ['--document', 'document_id'], ['--document-version', 'document_version'], ['--team', 'team_id'], ['--publish', 'publish']], args);
   if (positional(args) && input?.item_id !== undefined) throw new UsageError('Knowledge item ID cannot be supplied both positionally and in --input.');
-  const itemId = positional(args) ?? input?.item_id;
-  if (!itemId) throw new UsageError('knowledge update requires an item ID.');
+  const rawItemId = positional(args) ?? input?.item_id;
+  if (typeof rawItemId !== 'string' || !rawItemId.trim()) throw new UsageError('knowledge update requires an item ID.');
+  const itemId = rawItemId.trim();
+  encodePathSegment(itemId, 'item ID');
   const fromPath = optionValue(args, '--from') ?? input?.from;
   if (!fromPath) throw new UsageError('knowledge update requires --from <view.json>.');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
@@ -174,7 +182,9 @@ async function updateKnowledge(args, io, context) {
   if (receipt.itemStatus === 'published' && !publish) throw new UsageError('Updating a published knowledge item requires explicit --publish --yes; the service has no independent draft path.');
   const text = optionValue(args, '--text') ?? input?.content;
   const filePath = optionValue(args, '--file');
-  const documentId = optionValue(args, '--document') ?? input?.document_id;
+  const rawDocumentId = optionValue(args, '--document') ?? input?.document_id;
+  const documentId = rawDocumentId ? String(rawDocumentId).trim() : null;
+  if (documentId) encodePathSegment(documentId, 'document ID');
   const sourceCount = [Boolean(text), Boolean(filePath), Boolean(documentId)].filter(Boolean).length;
   if (sourceCount > 1 || (sourceCount === 0 && !publish)) {
     throw new UsageError('knowledge update requires one of --text, --file, or --document, unless --publish alone is publishing an existing draft.');
@@ -195,14 +205,14 @@ async function updateKnowledge(args, io, context) {
       const documentVersion = parseIntegerInRange(optionValue(args, '--document-version') ?? input?.document_version, '--document-version', { min: 1, max: Number.MAX_SAFE_INTEGER });
       contentResponse = await context.client.request({
         method: 'PUT',
-        path: `/api/v1/knowledge-items/${encodeURIComponent(itemId)}/content/from-document`,
+        path: `/api/v1/knowledge-items/${encodePathSegment(itemId, 'item ID')}/content/from-document`,
         body: { document_id: documentId, expected_document_version: documentVersion, expected_current_revision_id: receipt.displayedRevision, team_id: teamId },
         sideEffect: true
       });
     } else {
       const content = text ?? await readTextFile(filePath);
       if (typeof content !== 'string' || !content.trim() || content.length > 500000) throw new UsageError('knowledge update content must contain 1..500000 characters.');
-      contentResponse = await context.client.request({ method: 'PUT', path: `/api/v1/knowledge-items/${encodeURIComponent(itemId)}/content`, body: { expected_current_revision_id: receipt.displayedRevision, canonical_content: content, team_id: teamId }, sideEffect: true });
+      contentResponse = await context.client.request({ method: 'PUT', path: `/api/v1/knowledge-items/${encodePathSegment(itemId, 'item ID')}/content`, body: { expected_current_revision_id: receipt.displayedRevision, canonical_content: content, team_id: teamId }, sideEffect: true });
     }
     data.content = contentResponse.data;
   }
@@ -213,7 +223,7 @@ async function updateKnowledge(args, io, context) {
       throw new PartialCompletionError('Knowledge content was updated but the new item version was not returned; publish was not attempted.', { data });
     }
     try {
-      const statusResponse = await context.client.request({ method: 'PATCH', path: `/api/v1/knowledge-items/${encodeURIComponent(itemId)}`, body: { expected_version: Number(updatedVersion), status: 'published', team_id: teamId }, sideEffect: true });
+      const statusResponse = await context.client.request({ method: 'PATCH', path: `/api/v1/knowledge-items/${encodePathSegment(itemId, 'item ID')}`, body: { expected_version: Number(updatedVersion), status: 'published', team_id: teamId }, sideEffect: true });
       data.status = statusResponse.data;
     } catch (error) {
       if (!sourceCount) throw error;
@@ -234,7 +244,7 @@ async function readTextFile(filePath) {
 }
 
 async function createFromDocument(context, baseId, documentId, documentVersion, title, publish, teamId) {
-  const response = await context.client.request({ method: 'POST', path: `/api/v1/knowledge-bases/${encodeURIComponent(baseId)}/items/from-document`, body: { document_id: documentId, expected_document_version: documentVersion, title, status: publish ? 'published' : 'draft', team_id: teamId }, sideEffect: true });
+  const response = await context.client.request({ method: 'POST', path: `/api/v1/knowledge-bases/${encodePathSegment(String(baseId).trim(), 'knowledge base ID')}/items/from-document`, body: { document_id: documentId, expected_document_version: documentVersion, title, status: publish ? 'published' : 'draft', team_id: teamId }, sideEffect: true });
   return response.data;
 }
 
@@ -254,7 +264,7 @@ async function waitForDocumentExtraction(context, document, args, teamId) {
     if (context.signal?.aborted) throw new InterruptedError('Local extraction wait interrupted; the uploaded Document remains available.', { data: { document: current }, nextAction: `Run knowledge add again with --document ${document.document_id} --document-version ${current?.version ?? document.version ?? 1} after extraction completes.` });
     await sleep(250);
     try {
-      current = (await context.client.request({ method: 'GET', path: `/api/v1/documents/${encodeURIComponent(document.document_id)}`, query: compact({ bucket: 'private', team_id: teamId }), retry: 'bounded', timeoutMs: Math.max(1, deadline - Date.now()) })).data;
+      current = (await context.client.request({ method: 'GET', path: `/api/v1/documents/${encodePathSegment(String(document.document_id).trim(), 'document ID')}`, query: compact({ bucket: 'private', team_id: teamId }), retry: 'bounded', timeoutMs: Math.max(1, deadline - Date.now()) })).data;
     } catch (error) {
       error.data = { document: current, ...(error.data ?? {}) };
       if (error.code === 'REQUEST_TIMEOUT' && Date.now() >= deadline) error.code = 'LOCAL_WAIT_TIMEOUT';
@@ -273,7 +283,16 @@ async function run(command, args, io, handler, preflight = null) {
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
     const data = Object.hasOwn(response, 'data') ? response.data : response;
-    const meta = { ...response?.meta, nextCursor: response?.meta?.nextCursor ?? data?.next_cursor ?? null };
+    const etag = response?.meta?.etag ?? response?.etag;
+    const requestId = response?.meta?.requestId ?? response?.requestId;
+    const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);
+    const meta = {
+      ...(etag ? { etag } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(idempotencyReplayed ? { idempotencyReplayed } : {}),
+      ...response?.meta,
+      nextCursor: response?.meta?.nextCursor ?? response?.nextCursor ?? data?.next_cursor ?? null
+    };
     if (outputJson) writeSuccess(io, command, data, meta);
     else writeHumanServiceResult(io, command, data, meta);
     return 0;

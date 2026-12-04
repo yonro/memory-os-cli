@@ -2,7 +2,7 @@ import { EXIT_CODE, exitCodeForHttpStatus, exitCodeForErrorCode, exitCodeForErro
 import { flushJsonAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest, parseJsonResponse, apiErrorMessage, outputRestError,
-  handleRestError, safeJson, sanitizeTerminalText, describeError, extractRecord,
+  handleRestError, sanitizeTerminalText, describeError, extractRecord,
 } from '../lib/api.mjs';
 
 function failRelationshipsRequest(data, statusCode, options) {
@@ -87,10 +87,9 @@ export async function handleMemoryLifecycle(ctx) {
     if (!flags.confirm) {
       const msg = `Confirmation required to forget memory or ledger record '${flags.id}'. Pass --confirm to proceed.`;
       if (options.json) {
-        console.log(safeJson({ ok: false, error: { code: 'confirmation_required', message: msg, target_id: flags.id } }));
-      } else {
-        console.error(`Error: ${msg}\nTarget: ${sanitizeTerminalText(flags.id)}`);
+        return flushJsonAndExit({ ok: false, error: { code: 'confirmation_required', message: msg, target_id: flags.id } }, EXIT_CODE.USER_ERROR);
       }
+      console.error(`Error: ${msg}\nTarget: ${sanitizeTerminalText(flags.id)}`);
       process.exit(EXIT_CODE.USER_ERROR);
     }
 
@@ -110,8 +109,7 @@ export async function handleMemoryLifecycle(ctx) {
       });
 
       if (options.json) {
-        console.log(safeJson({ ok: true, id: flags.id, mode: 'soft_delete', forgotten: true }));
-        process.exit(EXIT_CODE.SUCCESS);
+        return flushJsonAndExit({ ok: true, id: flags.id, mode: 'soft_delete', forgotten: true }, EXIT_CODE.SUCCESS);
       }
 
       console.log(`✅ Record forgotten (soft-deleted).\nID: ${sanitizeTerminalText(flags.id)}`);
@@ -126,10 +124,9 @@ export async function handleMemoryLifecycle(ctx) {
     if (!flags.confirm) {
       const msg = `Confirmation required to restore memory '${flags.id}'. Pass --confirm to proceed.`;
       if (options.json) {
-        console.log(safeJson({ ok: false, error: { code: 'confirmation_required', message: msg, target_id: flags.id } }));
-      } else {
-        console.error(`Error: ${msg}\nTarget: ${sanitizeTerminalText(flags.id)}`);
+        return flushJsonAndExit({ ok: false, error: { code: 'confirmation_required', message: msg, target_id: flags.id } }, EXIT_CODE.USER_ERROR);
       }
+      console.error(`Error: ${msg}\nTarget: ${sanitizeTerminalText(flags.id)}`);
       process.exit(EXIT_CODE.USER_ERROR);
     }
 
@@ -206,7 +203,7 @@ export async function handleMemoryLifecycle(ctx) {
       const record = extractRecord(data);
       const memoryId = record?.id || record?.memory_id || flags.id;
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           id: memoryId,
           path: record?.path || flags.path || '',
@@ -215,8 +212,7 @@ export async function handleMemoryLifecycle(ctx) {
             : {}),
           updated: true,
           ...(typeof record === 'object' ? record : {}),
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       const effectiveMemoryType = record?.memory_type || body.memory_type || '';

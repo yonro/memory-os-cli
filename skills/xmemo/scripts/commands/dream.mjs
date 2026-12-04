@@ -3,6 +3,7 @@ import {
   exitCodeForError,
   REST_ROUTES,
 } from '../lib/core.mjs';
+import { flushJsonAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest,
   parseJsonResponse,
@@ -123,8 +124,7 @@ export async function handleDream(ctx) {
 
       if (options.json) {
         const baseObj = (!Array.isArray(data) && data && typeof data === 'object') ? data : {};
-        console.log(safeJson({ ok: true, ...baseObj, runs, total: runs.length }));
-        process.exit(EXIT_CODE.SUCCESS);
+        return flushJsonAndExit({ ok: true, ...baseObj, runs, total: runs.length }, EXIT_CODE.SUCCESS);
       }
 
       if (runs.length === 0) {
@@ -195,14 +195,13 @@ export async function handleDream(ctx) {
 
       if (options.json) {
         const baseObj = (!Array.isArray(data) && data && typeof data === 'object') ? data : {};
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...baseObj,
           ...(Array.isArray(data?.units) ? { units: items } : {}),
           items,
           total: items.length,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       if (items.length === 0) {
@@ -236,19 +235,17 @@ export async function handleDream(ctx) {
         const resolved = await resolveLatestSucceededDreamRunId(options, token, teamId);
         if (resolved.inlineDigest) {
           if (options.json) {
-            console.log(safeJson({ ok: true, run_id: null, digest: resolved.inlineDigest }));
-          } else {
-            console.log(sanitizeTerminalText(resolved.inlineDigest.title || 'Dream run digest'));
-            console.log(sanitizeTerminalText(safeJson(resolved.inlineDigest.digest_summary)));
+            return flushJsonAndExit({ ok: true, run_id: null, digest: resolved.inlineDigest }, EXIT_CODE.SUCCESS);
           }
+          console.log(sanitizeTerminalText(resolved.inlineDigest.title || 'Dream run digest'));
+          console.log(sanitizeTerminalText(safeJson(resolved.inlineDigest.digest_summary)));
           process.exit(EXIT_CODE.SUCCESS);
         }
         if (!resolved.runId) {
           if (options.json) {
-            console.log(safeJson({ ok: true, run_id: null, digest: null }));
-          } else {
-            console.log('No succeeded Dream digest is available yet.');
+            return flushJsonAndExit({ ok: true, run_id: null, digest: null }, EXIT_CODE.SUCCESS);
           }
+          console.log('No succeeded Dream digest is available yet.');
           process.exit(EXIT_CODE.SUCCESS);
         }
         targetRunId = resolved.runId;
@@ -267,12 +264,13 @@ export async function handleDream(ctx) {
         context: 'Read Dream run digest',
         options,
       });
-      const digest = data.items?.[0] ?? null;
-      if (!Array.isArray(data.items) || (data.items.length && (digest?.kind !== 'digest' || !digest.digest_summary))) {
+      const outcomeItems = Array.isArray(data?.items) ? data.items : (Array.isArray(data?.outcomes) ? data.outcomes : null);
+      const digest = outcomeItems?.[0] ?? null;
+      if (!Array.isArray(outcomeItems) || (outcomeItems.length && (digest?.kind !== 'digest' || !digest.digest_summary))) {
         outputRestError('invalid_response', 'Invalid Dream digest response from server.', options, data, EXIT_CODE.SERVER_ERROR);
       }
       if (options.json) {
-        console.log(safeJson({ ok: true, run_id: targetRunId, digest }));
+        return flushJsonAndExit({ ok: true, run_id: targetRunId, digest }, EXIT_CODE.SUCCESS);
       } else if (digest) {
         console.log(sanitizeTerminalText(digest.title || 'Dream run digest'));
         console.log(sanitizeTerminalText(safeJson(digest.digest_summary)));

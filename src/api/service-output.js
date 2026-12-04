@@ -255,7 +255,17 @@ function writeDreamDigest(io, data) {
 }
 
 function writeDreamFeed(io, data) {
-  const items = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : Array.isArray(data?.feed) ? data.feed : [];
+  const items = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.items)
+      ? data.items
+      : Array.isArray(data?.units)
+        ? data.units
+        : Array.isArray(data?.entries)
+          ? data.entries
+          : Array.isArray(data?.feed)
+            ? data.feed
+            : [];
   if (items.length === 0) {
     writeLine(io.stdout, 'No Dream feed items found.');
     return;
@@ -310,45 +320,92 @@ function writeCloudSkillRun(io, data) {
 function writeMemoryRead(io, data, meta = {}) {
   const memory = data?.memory ?? data?.item ?? data?.record ?? data;
   const content = typeof memory?.content === 'string' ? memory.content : null;
-  if (content) writeLine(io.stdout, content);
+  if (content !== null) writeLine(io.stdout, sanitizeTerminalOutput(content));
   else writeLine(io.stdout, 'Memory details were returned without readable content. Use --json to inspect the service response.');
   const id = memory?.memory_id ?? memory?.id;
   const path = memory?.path ?? memory?.location ?? memory?.memory_path;
   const version = memory?.version;
-  const details = [id && `ID: ${id}`, path && `Path: ${path}`, version !== undefined && `Version: ${version}`].filter(Boolean);
+  const details = [
+    id && `ID: ${sanitizeTerminalOutput(id)}`,
+    path && `Path: ${sanitizeTerminalOutput(path)}`,
+    version !== undefined && `Version: ${sanitizeTerminalOutput(version)}`
+  ].filter(Boolean);
   if (details.length) writeLine(io.stdout, details.join(' · '));
   const lifecycle = [
-    memory?.memory_type && `Type: ${memory.memory_type}`,
-    memory?.bucket && `Bucket: ${memory.bucket}`,
-    memory?.scope && `Scope: ${memory.scope}`,
-    memory?.project && `Project: ${memory.project}`,
-    memory?.expires_at && `Expires: ${memory.expires_at}`,
-    meta?.etag && `ETag: ${meta.etag}`
+    memory?.memory_type && `Type: ${sanitizeTerminalOutput(memory.memory_type)}`,
+    memory?.bucket && `Bucket: ${sanitizeTerminalOutput(memory.bucket)}`,
+    memory?.scope && `Scope: ${sanitizeTerminalOutput(memory.scope)}`,
+    memory?.project && `Project: ${sanitizeTerminalOutput(memory.project)}`,
+    memory?.expires_at && `Expires: ${sanitizeTerminalOutput(memory.expires_at)}`,
+    meta?.etag && `ETag: ${sanitizeTerminalOutput(meta.etag)}`
   ].filter(Boolean);
   if (lifecycle.length) writeLine(io.stdout, lifecycle.join(' · '));
+  if (memory?.truncated && memory?.next_offset !== undefined) {
+    writeLine(io.stdout, `More content: rerun with --offset ${memory.next_offset}`);
+  }
 }
 
 function writeMemoryUpdate(io, data, meta = {}) {
   const memory = data?.memory ?? data?.item ?? data?.record ?? data ?? {};
-  const id = memory?.memory_id ?? memory?.id ?? 'unknown';
+  const id = sanitizeTerminalOutput(memory?.memory_id ?? memory?.id ?? 'unknown');
   const version = memory?.version;
   const path = memory?.path ?? memory?.location ?? memory?.memory_path;
-  const parts = [`Updated memory ${id}`, path && `at ${path}`, version !== undefined && `(version ${version})`].filter(Boolean);
+  const parts = [`Updated memory ${id}`, path && `at ${sanitizeTerminalOutput(path)}`, version !== undefined && `(version ${sanitizeTerminalOutput(version)})`].filter(Boolean);
   writeLine(io.stdout, `${parts.join(' ')}.`);
-  if (meta?.etag) writeLine(io.stdout, `ETag: ${meta.etag}`);
+  if (meta?.etag) writeLine(io.stdout, `ETag: ${sanitizeTerminalOutput(meta.etag)}`);
 }
 
 function writeMemoryStats(io, data) {
-  const total = data?.total ?? data?.total_memories ?? data?.count;
-  if (total !== undefined) writeLine(io.stdout, `Total memories: ${total}`);
+  const total = data?.total_count ?? data?.total ?? data?.total_memories ?? data?.count;
+  if (total !== undefined) writeLine(io.stdout, `Total memories: ${sanitizeTerminalOutput(total)}`);
+  if (data?.filtered_count !== undefined && data.filtered_count !== total) {
+    writeLine(io.stdout, `Filtered memories: ${sanitizeTerminalOutput(data.filtered_count)}`);
+  }
   const groups = Array.isArray(data?.groups) ? data.groups : Array.isArray(data?.breakdown) ? data.breakdown : [];
   if (groups.length > 0) {
     for (const row of groups) {
-      const key = row?.key ?? row?.group ?? row?.label ?? row?.memory_type ?? row?.bucket ?? row?.status ?? 'group';
+      let key = row?.key ?? row?.group ?? row?.label;
+      if (!key && row?.group_by && typeof row.group_by === 'object' && !Array.isArray(row.group_by)) {
+        const pairs = Object.entries(row.group_by).map(([k, v]) => `${k}=${v}`);
+        if (pairs.length > 0) key = pairs.join(', ');
+      }
+      if (!key) key = row?.memory_type ?? row?.bucket ?? row?.status ?? 'group';
       const count = row?.count ?? row?.total ?? 0;
-      writeLine(io.stdout, `- ${sanitizeTerminalOutput(key)}: ${count}`);
+      writeLine(io.stdout, `- ${sanitizeTerminalOutput(key)}: ${sanitizeTerminalOutput(count)}`);
     }
-  } else if (total === undefined) {
+    return;
+  }
+  if (data?.group_by && typeof data.group_by === 'object' && !Array.isArray(data.group_by)) {
+    let renderedGroupBy = false;
+    for (const [dim, entries] of Object.entries(data.group_by)) {
+      if (Array.isArray(entries) && entries.length > 0) {
+        renderedGroupBy = true;
+        writeLine(io.stdout, `By ${sanitizeTerminalOutput(dim)}:`);
+        for (const row of entries) {
+          const key = row?.key ?? row?.group ?? row?.label ?? 'group';
+          const count = row?.count ?? row?.total ?? 0;
+          writeLine(io.stdout, `  - ${sanitizeTerminalOutput(key)}: ${sanitizeTerminalOutput(count)}`);
+        }
+      }
+    }
+    if (renderedGroupBy) return;
+  }
+  const countBuckets = [
+    ['By type', data?.type_counts],
+    ['By status', data?.status_counts],
+    ['By bucket', data?.bucket_counts]
+  ];
+  let renderedBucket = false;
+  for (const [heading, mapObj] of countBuckets) {
+    if (mapObj && typeof mapObj === 'object' && !Array.isArray(mapObj) && Object.keys(mapObj).length > 0) {
+      renderedBucket = true;
+      writeLine(io.stdout, `${heading}:`);
+      for (const [k, v] of Object.entries(mapObj)) {
+        writeLine(io.stdout, `  - ${sanitizeTerminalOutput(k)}: ${sanitizeTerminalOutput(v)}`);
+      }
+    }
+  }
+  if (!renderedBucket && total === undefined) {
     writeLine(io.stdout, JSON.stringify(data, null, 2));
   }
 }
@@ -362,9 +419,9 @@ function writeMemoryRelationships(io, data, meta = {}) {
   writeLine(io.stdout, `Found ${links.length} ${links.length === 1 ? 'relationship' : 'relationships'}:`);
   for (const rel of links) {
     const id = rel?.relationship_id ?? rel?.id ?? 'unknown';
-    const type = rel?.relationship_type ?? rel?.relation_type ?? rel?.type ?? 'related_to';
-    const source = rel?.source_memory_id ?? rel?.from_memory_id ?? '?';
-    const target = rel?.target_memory_id ?? rel?.to_memory_id ?? '?';
+    const type = rel?.edge_kind ?? rel?.relationship_type ?? rel?.relation_type ?? rel?.type ?? 'related_to';
+    const source = rel?.from_memory_id ?? rel?.source_memory_id ?? '?';
+    const target = rel?.to_memory_id ?? rel?.target_memory_id ?? '?';
     writeLine(io.stdout, `- [${sanitizeTerminalOutput(id)}] ${sanitizeTerminalOutput(source)} --(${sanitizeTerminalOutput(type)})--> ${sanitizeTerminalOutput(target)}`);
   }
   const cursor = meta?.nextCursor ?? data?.next_cursor;
@@ -443,12 +500,19 @@ function writeAccountWhoami(io, data) {
   if (Array.isArray(data?.scopes) && data.scopes.length > 0) {
     writeLine(io.stdout, `Scopes: ${data.scopes.map((s) => sanitizeTerminalOutput(s)).join(', ')}`);
   }
-  if (data?.plan ?? data?.tier) writeLine(io.stdout, `Plan: ${sanitizeTerminalOutput(data.plan ?? data.tier)}`);
+  const rawPlan = data?.plan ?? data?.tier;
+  if (rawPlan !== undefined && rawPlan !== null) {
+    const planText = typeof rawPlan === 'object' ? JSON.stringify(rawPlan) : String(rawPlan);
+    writeLine(io.stdout, `Plan: ${sanitizeTerminalOutput(planText)}`);
+  }
 }
 
 function writeAccountUsage(io, data) {
-  const plan = data?.plan ?? data?.tier;
-  if (plan) writeLine(io.stdout, `Plan: ${sanitizeTerminalOutput(plan)}`);
+  const rawPlan = data?.plan ?? data?.tier;
+  if (rawPlan !== undefined && rawPlan !== null) {
+    const planText = typeof rawPlan === 'object' ? JSON.stringify(rawPlan) : String(rawPlan);
+    writeLine(io.stdout, `Plan: ${sanitizeTerminalOutput(planText)}`);
+  }
   const entries = data && typeof data === 'object' ? Object.entries(data).filter(([k]) => k !== 'plan' && k !== 'tier') : [];
   if (entries.length === 0) {
     writeLine(io.stdout, 'Usage details returned (empty).');

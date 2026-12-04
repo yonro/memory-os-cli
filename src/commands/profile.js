@@ -97,7 +97,7 @@ export async function profileCommand(args, io) {
 
   if (subcommand === 'install') {
     result = await profileInstallResult(clientId, targetPath, {
-      write: !hasFlag(optionArgs, '--dry-run'),
+      write: !hasFlag(optionArgs, '--dry-run') && !hasFlag(optionArgs, '--preview'),
       io,
       cwd: io.cwd,
       env: io.env,
@@ -115,7 +115,7 @@ export async function profileCommand(args, io) {
   } else if (subcommand === 'status') {
     result = await profileStatusResult(clientId, targetPath);
   } else if (subcommand === 'remove') {
-    result = await profileUninstallResult(clientId, targetPath, { write: !hasFlag(optionArgs, '--dry-run') });
+    result = await profileUninstallResult(clientId, targetPath, { write: !hasFlag(optionArgs, '--dry-run') && !hasFlag(optionArgs, '--preview') });
   } else {
     throw new UsageError(`Unknown profile command: ${subcommand}`);
   }

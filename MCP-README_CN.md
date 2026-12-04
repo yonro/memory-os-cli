@@ -45,9 +45,13 @@ XMemo MCP 服务端提供丰富的核心工具集合（具体工具集根据客�
 | `get_mcp_identity` | 检查 XMemo 连接状态及当前登录账户/智能体身份 | [身份机制](https://docs.xmemo.dev/docs/concepts/agent-identity) |
 | `remember` | 存储一条持久记忆（事实、偏好、决策等） | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
 | `recall` | 检索与当前上下文最相关的记忆条目 | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
+| `search_memory` | 按关键词、路径前缀与元数据过滤条件检索记忆 | [`/docs/tools/recall`](https://docs.xmemo.dev/docs/tools/recall) |
 | `recall_context` | 针对特定任务构建结构化、受 Token 预算约束的记忆上下文包 | [`/docs/tools/recall-context`](https://docs.xmemo.dev/docs/tools/recall-context) |
 | `read_memory` | 读取单条记忆或关联文档的完整/分页内容与生命周期元数据 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
+| `memory_overview` | 查看工作区记忆总体概览与摘要统计 | [记忆模型](https://docs.xmemo.dev/docs/concepts/memory-model) |
+| `memory_activity` | 查看近期记忆写入与变更活动流 | [记忆模型](https://docs.xmemo.dev/docs/concepts/memory-model) |
 | `memory_stats` | 查看记忆的聚合统计指标 | [记忆模型](https://docs.xmemo.dev/docs/concepts/memory-model) |
+| `list_memory_versions` | 列出指定记忆条目的历史版本记录 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `update_memory` | 更新已有记忆的内容或元数据 | [`/docs/tools/remember`](https://docs.xmemo.dev/docs/tools/remember) |
 | `memory_relationships` | 查询指定记忆关联的有向关系边 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
 | `link_memories` | 在两条记忆之间建立有向语义关联 | [`/docs/api/memory`](https://docs.xmemo.dev/docs/api/memory) |
@@ -61,14 +65,23 @@ XMemo MCP 服务端提供丰富的核心工具集合（具体工具集根据客�
 | `recall_cloud_skill` | 列出、查看或渲染云端技能（Cloud Skill） | [云端技能](https://docs.xmemo.dev/docs/concepts/cloud-skills) |
 | `dream_view` | 查看 Dream 记忆整理配置、运行记录、摘要与动态流 | [Dream 整理](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
 | `dream_action` | 触发、应用或取消 Dream 记忆整理任务 | [Dream 整理](https://docs.xmemo.dev/docs/concepts/dream-reflection) |
+| `todo` | 统一的待办事项查询与生命周期管理工具 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
+| `open_todo_board` | 打开交互式 TODO 看板 MCP App 视图 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `create_memory_todo` | 创建与记忆关联的待办事项与跟进任务 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `list_memory_todos` | 列出当前活跃的待办事项 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
 | `complete_memory_todo` | 标记指定待办事项为已完成 | [`/docs/tools/todos`](https://docs.xmemo.dev/docs/tools/todos) |
+| `ledger` | 统一的账本查询与记账流水管理工具 | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
+| `open_ledger` | 打开交互式记账账本 MCP App 视图 | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `add_expense` | 记录记账流水与运维支出条目 | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `list_ledger_transactions` | 查看记账流水记录列表 | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `get_monthly_ledger_summary` | 按月份汇总流水统计（支出/收入/币种） | [`/docs/tools/ledger`](https://docs.xmemo.dev/docs/tools/ledger) |
 | `update_state` | 保存跨会话/长任务的工作状态，便于后续恢复 | [会话恢复指南](https://docs.xmemo.dev/docs/guides/resume-and-handoff) |
+| `get_timeline` | 获取按时间排序的会话与记忆事件时间线 | [会话恢复指南](https://docs.xmemo.dev/docs/guides/resume-and-handoff) |
+| `record_event` | 记录一条工作流或会话时间线事件 | [会话恢复指南](https://docs.xmemo.dev/docs/guides/resume-and-handoff) |
 | `get_project_context` | 构建项目范围的持久记忆上下文 | [项目上下文](https://docs.xmemo.dev/docs/concepts/projects) |
+| `get_project_summary` | 获取指定项目的结构化概览摘要 | [项目上下文](https://docs.xmemo.dev/docs/concepts/projects) |
+| `project` | 统一的项目工作区查询与变更工具 | [项目上下文](https://docs.xmemo.dev/docs/concepts/projects) |
+| `open_project_workspace` | 打开交互式项目工作区 MCP App 视图 | [项目上下文](https://docs.xmemo.dev/docs/concepts/projects) |
 
 ### Prompts 与 Resources
 

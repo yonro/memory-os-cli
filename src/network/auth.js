@@ -252,9 +252,10 @@ export async function readStoredCredential(env) {
     return { path: credentialPath, token: null };
   }
   const parsed = parseJsonConfig(content, credentialPath);
+  const rawToken = stringValue(parsed, ['token']);
   return {
     path: credentialPath,
-    token: stringValue(parsed, ['token']),
+    token: rawToken ? rawToken.trim() || null : null,
     storage: stringValue(parsed, ['storage']),
     encryption: stringValue(parsed, ['encryption']),
     plaintextStorageConsent: parsed.plaintextStorageConsent === true,

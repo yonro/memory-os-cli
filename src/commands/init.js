@@ -112,7 +112,7 @@ export async function initCommand(args, io, options = {}) {
     return writeInitHelp(io);
   }
 
-  const dryRun = hasFlag(args, '--dry-run');
+  const dryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
   const json = hasFlag(args, '--json');
   const yes = hasFlag(args, '--yes') || hasFlag(args, '-y');
   const clientFilters = parseClientOptions(args);

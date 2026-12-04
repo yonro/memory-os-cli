@@ -3,12 +3,11 @@ import {
   exitCodeForError,
   REST_ROUTES,
 } from '../lib/core.mjs';
-
+import { flushJsonAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest,
   handleRestError,
   outputRestError,
-  safeJson,
   sanitizeTerminalText,
   describeError,
 } from '../lib/api.mjs';
@@ -108,19 +107,10 @@ export async function handleCloudSkill(ctx) {
       });
 
       if (options.json) {
-        if (Array.isArray(data)) {
-          console.log(safeJson({
-            ok: true,
-            skills: data,
-            total: data.length,
-          }));
-        } else {
-          console.log(safeJson({
-            ok: true,
-            ...data,
-          }));
-        }
-        process.exit(EXIT_CODE.SUCCESS);
+        const out = Array.isArray(data)
+          ? { ok: true, skills: data, total: data.length }
+          : { ok: true, ...data };
+        return flushJsonAndExit(out, EXIT_CODE.SUCCESS);
       }
 
       const skills = Array.isArray(data) ? data : (Array.isArray(data?.skills) ? data.skills : []);
@@ -185,12 +175,7 @@ export async function handleCloudSkill(ctx) {
       }
 
       if (options.json) {
-        console.log(safeJson({
-          ok: true,
-          ...data,
-          components,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        return flushJsonAndExit({ ok: true, ...data, components }, EXIT_CODE.SUCCESS);
       }
 
       const skill = data.skill || data;
@@ -261,14 +246,13 @@ export async function handleCloudSkill(ctx) {
       });
 
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...data,
           untrusted_context: true,
           untrusted_warning: UNTRUSTED_CONTEXT_WARNING_MESSAGE,
           warning: UNTRUSTED_CONTEXT_WARNING_MESSAGE,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       console.log(UNTRUSTED_CONTEXT_TERMINAL_WARNING);

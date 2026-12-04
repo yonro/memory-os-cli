@@ -1,16 +1,30 @@
 import { CLI_VERSION, COMMAND_NAME, DEVICE_ID_HEADER, DEVICE_LABEL_HEADER } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
 import { endpointUrl, normalizeBaseUrl } from '../network/http.js';
-import { isLoopbackHostname } from '../shared/origin-guard.js';
+import { isLoopbackHostname, sanitizeSensitiveValue } from '../shared/origin-guard.js';
 import { ContractRequiredError, InterruptedError, ServiceClientError, UnknownOutcomeError, classifyHttpFailure } from './errors.js';
 
 const DEFAULT_TIMEOUT_MS = 15000;
-const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 function sanitizeAttributionHeader(value, maxLen = 256) {
   if (typeof value !== 'string') return '';
   const cleaned = value.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
   return cleaned.slice(0, maxLen);
+}
+
+export function normalizeIfMatch(rawValue) {
+  if (typeof rawValue !== 'string' && typeof rawValue !== 'number') {
+    throw new UsageError('If-Match value must be a non-empty string.');
+  }
+  const rawMatch = sanitizeAttributionHeader(String(rawValue), 256);
+  if (!rawMatch) throw new UsageError('If-Match value must be a non-empty string.');
+  if (rawMatch === '*') return '*';
+  if (/^W\/"[^"]*"$/.test(rawMatch) || /^"[^"]*"$/.test(rawMatch)) return rawMatch;
+  if (rawMatch.includes('"')) {
+    throw new UsageError('Invalid If-Match value: ETag quotes must be balanced.');
+  }
+  return `"${rawMatch}"`;
 }
 
 export function assertServiceOrigin(baseUrl) {
@@ -29,6 +43,7 @@ export function createServiceClient({
   token,
   io,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  deadlineEpochMs: defaultDeadlineEpochMs,
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   agentId,
   agentInstanceId,
@@ -36,7 +51,8 @@ export function createServiceClient({
   deviceLabel
 }) {
   const serviceBaseUrl = assertServiceOrigin(baseUrl);
-  if (!token || typeof token !== 'string') {
+  const trimmedToken = typeof token === 'string' ? token.trim() : '';
+  if (!trimmedToken) {
     throw new ServiceClientError('Authentication is required for this service request.', {
       code: 'AUTH_REQUIRED',
       httpStatus: 401,
@@ -55,14 +71,14 @@ export function createServiceClient({
   const cleanDeviceId = sanitizeAttributionHeader(deviceId);
   const cleanDeviceLabel = sanitizeAttributionHeader(deviceLabel);
 
-  async function request({ method, path, query, body, sideEffect = false, retry = 'none', operation, timeoutMs: requestTimeoutMs = timeoutMs, deadlineMs, idempotencyKey, ifMatch, headers: extraHeaders }) {
+  async function request({ method, path, query, body, sideEffect = false, retry = 'none', operation, timeoutMs: requestTimeoutMs = timeoutMs, deadlineMs, deadlineEpochMs = defaultDeadlineEpochMs, idempotencyKey, ifMatch, headers: extraHeaders }) {
     if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) throw new UsageError('Request timeout must be a positive integer.');
     if (deadlineMs !== undefined && (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0)) throw new UsageError('Request deadline must be a positive integer.');
     if (io.signal?.aborted) throw new InterruptedError('Local request interrupted before transmission.');
     const url = buildUrl(serviceBaseUrl, path, query);
     const headers = {
       accept: 'application/json, application/problem+json',
-      authorization: `Bearer ${token}`,
+      authorization: `Bearer ${trimmedToken}`,
       'user-agent': `XMemo-CLI/${CLI_VERSION}`
     };
     if (cleanAgentId) headers['X-Memory-OS-Agent-ID'] = cleanAgentId;
@@ -70,14 +86,13 @@ export function createServiceClient({
     if (cleanDeviceId) headers[DEVICE_ID_HEADER] = cleanDeviceId;
     if (cleanDeviceLabel) headers[DEVICE_LABEL_HEADER] = cleanDeviceLabel;
     if (idempotencyKey !== undefined && idempotencyKey !== null) {
-      const cleanKey = sanitizeAttributionHeader(String(idempotencyKey), 256);
+      if (typeof idempotencyKey !== 'string') throw new UsageError('Idempotency key must be a non-empty string.');
+      const cleanKey = sanitizeAttributionHeader(idempotencyKey, 256);
       if (!cleanKey) throw new UsageError('Idempotency key must be a non-empty string.');
       headers['Idempotency-Key'] = cleanKey;
     }
     if (ifMatch !== undefined && ifMatch !== null) {
-      const rawMatch = sanitizeAttributionHeader(String(ifMatch), 256);
-      if (!rawMatch) throw new UsageError('If-Match value must be a non-empty string.');
-      headers['If-Match'] = rawMatch.startsWith('"') || rawMatch === '*' ? rawMatch : `"${rawMatch}"`;
+      headers['If-Match'] = normalizeIfMatch(ifMatch);
     }
     if (extraHeaders && typeof extraHeaders === 'object') {
       for (const [k, v] of Object.entries(extraHeaders)) {
@@ -95,12 +110,19 @@ export function createServiceClient({
     }
 
     const attempts = retry === 'bounded' && !sideEffect ? 2 : 1;
-    const deadline = deadlineMs === undefined ? null : Date.now() + deadlineMs;
+    const deadline = deadlineEpochMs !== undefined
+      ? deadlineEpochMs
+      : (deadlineMs === undefined ? null : Date.now() + deadlineMs);
     let lastError;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const remaining = deadline === null ? requestTimeoutMs : deadline - Date.now();
+      if (remaining <= 0) {
+        throw new ServiceClientError(`Service request deadline exceeded: ${method} ${path}.`, {
+          code: 'REQUEST_DEADLINE_EXCEEDED',
+          outcome: 'known-failure'
+        });
+      }
       try {
-        const remaining = deadline === null ? requestTimeoutMs : deadline - Date.now();
-        if (remaining <= 0) throw new ServiceClientError(`Service request deadline exceeded: ${method} ${path}.`, { code: 'REQUEST_DEADLINE_EXCEEDED' });
         const { response, payload } = await fetchWithTimeout(url, init, Math.min(requestTimeoutMs, remaining), io, async (response) => {
           let payload;
           try { payload = await readJsonResponse(response, maxResponseBytes); }
@@ -111,7 +133,7 @@ export function createServiceClient({
           return { response, payload };
         });
         if (!response.ok) {
-          const safePayload = safeErrorData(payload, token);
+          const safePayload = safeErrorData(payload, trimmedToken);
           const details = classifyHttpFailure(response.status, safePayload, response.headers);
           if (details.retryable && attempt + 1 < attempts) {
             const detailRetryAfter = safePayload?.detail && typeof safePayload.detail === 'object' && Number.isFinite(Number(safePayload.detail.retry_after_seconds))
@@ -291,14 +313,17 @@ function safeErrorData(payload, token) {
 }
 
 function redact(value, seen, token) {
-  if (typeof value === 'string') return value.split(token).join('[REDACTED]').replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]');
+  if (typeof value === 'string') {
+    const withoutToken = token ? value.split(token).join('[REDACTED]') : value;
+    return sanitizeSensitiveValue(withoutToken).replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]');
+  }
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return '[Circular]';
   seen.add(value);
   if (Array.isArray(value)) return value.map((entry) => redact(entry, seen, token));
   const copy = {};
   for (const [key, entry] of Object.entries(value)) {
-    if (/token|cookie|secret|authorization|oauth|private.?key/i.test(key)) continue;
+    if (/token|cookie|secret|authorization|oauth|private.?key|api.?key|device_code|password|passwd|credential/i.test(key)) continue;
     copy[key] = redact(entry, seen, token);
   }
   return copy;

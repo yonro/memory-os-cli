@@ -1,3 +1,5 @@
+import { encodePathSegment } from '../core/args.js';
+
 export const MAX_EXPAND_DOCUMENTS = 3;
 export const MAX_EXPAND_CHARS = 20000;
 
@@ -48,16 +50,23 @@ export async function processDocumentStubs(items, { expandDocuments, client, tea
     try {
       const response = await client.request({
         method: 'GET',
-        path: `/api/v1/memories/${encodeURIComponent(id)}/explain`,
-        query: teamId ? { team_id: teamId } : {},
+        path: `/api/v1/memories/${encodePathSegment(String(id), 'memory ID')}/explain`,
+        query: teamId ? { team_id: teamId, include_embedding: false } : { include_embedding: false },
         sideEffect: false,
         retry: 'bounded'
       });
       const data = response?.data ?? response;
       const record = (data && typeof data === 'object' && (data.memory || data.record || data.result)) || data;
       if (record && typeof record.content === 'string') {
+        const prevContent = stub.content;
+        if (typeof prevContent === 'string') {
+          Object.defineProperty(stub, '_originalContent', {
+            value: prevContent,
+            enumerable: false,
+            configurable: true
+          });
+        }
         const fullText = record.content;
-        stub._originalContent = stub.content;
         stub.expanded = true;
         stub.document_expanded = true;
         stub.next_command = buildNextCommand(stub);

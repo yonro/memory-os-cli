@@ -201,13 +201,21 @@ async function runAccountServiceGet(command, pathName, args, io) {
   const outputJson = hasFlag(args, '--json');
   try {
     assertKnownOptions(args, ACCOUNT_SERVICE_FLAGS);
-    const nonFlags = args.filter((token) => !token.startsWith('-') && token !== '--');
+    let endOfOptions = false;
     for (let i = 0; i < args.length; i += 1) {
       const token = args[i];
-      if (['--timeout-ms', '--deadline', '--base-url', '--url'].includes(token)) i += 1;
-      else if (!token.startsWith('-')) throw new UsageError(`${command.replaceAll('.', ' ')} does not accept positional arguments: ${token}`);
+      if (!endOfOptions && token === '--') {
+        endOfOptions = true;
+        continue;
+      }
+      if (!endOfOptions && ['--timeout-ms', '--deadline', '--base-url', '--url'].includes(token)) {
+        i += 1;
+        continue;
+      }
+      if (endOfOptions || !token.startsWith('-')) {
+        throw new UsageError(`${command.replaceAll('.', ' ')} does not accept positional arguments: ${token}`);
+      }
     }
-    void nonFlags;
     const context = await serviceContext(args, io);
     const response = await context.client.request({
       method: 'GET',
@@ -216,8 +224,13 @@ async function runAccountServiceGet(command, pathName, args, io) {
       retry: 'bounded'
     });
     const data = response?.data ?? response;
-    if (outputJson) writeSuccess(io, command, data);
-    else writeHumanServiceResult(io, command, data);
+    const meta = {
+      ...(response?.meta ?? {}),
+      ...(response?.etag ? { etag: response.etag } : {}),
+      ...(response?.requestId ? { requestId: response.requestId } : {})
+    };
+    if (outputJson) writeSuccess(io, command, data, meta);
+    else writeHumanServiceResult(io, command, data, meta);
     return 0;
   } catch (error) {
     if (outputJson) writeFailure(io, command, error);
@@ -229,7 +242,11 @@ async function runAccountServiceGet(command, pathName, args, io) {
 export async function accountCommand(args, io) {
   const subcommand = args[0] ?? 'help';
 
-  if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h' || subcommand.startsWith('-')) {
+  if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h' || subcommand === '--json') {
+    if (subcommand.startsWith('-') && args.some((a) => a !== '--help' && a !== '-h' && a !== '--json')) {
+      const badFlag = args.find((a) => a !== '--help' && a !== '-h' && a !== '--json');
+      throw new UsageError(`Unknown account option: ${badFlag}`);
+    }
     if (hasFlag(args, '--json')) {
       writeLine(io.stdout, JSON.stringify({
         schemaVersion: '1',

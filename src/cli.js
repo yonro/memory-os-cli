@@ -34,7 +34,7 @@ import { knowledgeCommand } from './commands/knowledge.js';
 import { dreamCommand } from './commands/dream.js';
 import { cloudSkillCommand } from './commands/cloud-skill.js';
 import { projectCommand } from './commands/project.js';
-import { hasFlag, optionsBeforeTerminator, parseDurationMs } from './core/args.js';
+import { GLOBAL_BOOLEAN_FLAGS, hasFlag, optionsBeforeTerminator, parseDurationMs } from './core/args.js';
 import { errorToExitCode } from './api/errors.js';
 import { writeFailure } from './api/envelope.js';
 
@@ -256,6 +256,9 @@ function normalizeCliArgs(args) {
     const equalOption = /^--([^=]+)=(.*)$/u.exec(argument);
     if (equalOption) {
       const [, optName, optVal] = equalOption;
+      if (GLOBAL_BOOLEAN_FLAGS.has(`--${optName}`)) {
+        throw new UsageError(`Option --${optName} does not take a value.`);
+      }
       if (
         optVal.startsWith('-')
         && optVal !== '-'
@@ -288,10 +291,33 @@ function normalizeCliArgs(args) {
     }
   }
   // --json is a global flag: accept it before a command without giving it
-  // precedence over the command router.
+  // precedence over the command router, while preserving `--valued-flag --json`
+  // in place so missing option values are caught instead of stealing positionals.
   const marker = expanded.indexOf('--');
   const optionArgs = marker === -1 ? expanded : expanded.slice(0, marker);
   const bodyArgs = marker === -1 ? [] : expanded.slice(marker);
-  return [...optionArgs.filter((argument) => argument !== '--json'), ...optionArgs.filter((argument) => argument === '--json'), ...bodyArgs];
+  const kept = [];
+  const hoistedJson = [];
+  for (let i = 0; i < optionArgs.length; i += 1) {
+    const tok = optionArgs[i];
+    if (tok === '--json') {
+      const prev = i > 0 ? optionArgs[i - 1] : null;
+      const prevExpectsValue = Boolean(
+        prev
+        && prev.startsWith('--')
+        && !prev.includes('=')
+        && !GLOBAL_BOOLEAN_FLAGS.has(prev)
+        && prev !== '--services'
+      );
+      if (prevExpectsValue) {
+        kept.push(tok);
+      } else {
+        hoistedJson.push(tok);
+      }
+    } else {
+      kept.push(tok);
+    }
+  }
+  return [...kept, ...hoistedJson, ...bodyArgs];
 }
 

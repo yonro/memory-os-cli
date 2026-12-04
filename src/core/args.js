@@ -101,6 +101,34 @@ export function parseDurationMs(value, name) {
   return milliseconds;
 }
 
+export const GLOBAL_BOOLEAN_FLAGS = new Set([
+  '--json', '--yes', '--wait', '--publish', '--draft', '--include-knowledge',
+  '--prefer-working', '--allow-legacy-credential', '--preview', '--apply',
+  '--dry-run', '--expand-documents', '--all', '--exact-path', '--dedupe',
+  '--no-dedupe', '--create-project', '--no-durable-context', '--latest',
+  '--force', '--help', '--version', '--verify', '--no-open', '--from-stdin',
+  '--allow-plaintext', '--discovery', '--smoke', '--fix', '--global',
+  '--project', '--open', '--example', '--no-profile', '--with-mcp',
+  '--mcp-only', '--remote-env'
+]);
+
+export function encodePathSegment(value, label = 'ID') {
+  if (typeof value !== 'string') {
+    throw new UsageError(`${label} must be a non-empty string.`);
+  }
+  const trimmed = value.trim();
+  if (
+    !trimmed
+    || trimmed === '.'
+    || trimmed === '..'
+    || /[\\/\u0000-\u001f\u007f]/.test(trimmed)
+    || /%(?:2f|5c|00)/i.test(trimmed)
+  ) {
+    throw new UsageError(`Invalid ${label}.`);
+  }
+  return encodeURIComponent(trimmed);
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }

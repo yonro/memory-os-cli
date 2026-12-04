@@ -1,4 +1,4 @@
-import { hasFlag, optionValue, parseIntegerInRange, parsePositiveInteger } from '../core/args.js';
+import { encodePathSegment, hasFlag, optionValue, parseIntegerInRange, parsePositiveInteger } from '../core/args.js';
 import { randomUUID } from 'node:crypto';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
@@ -39,7 +39,7 @@ export async function dreamCommand(args, io) {
 }
 
 async function previewDream(args, io, context) {
-  assertKnownOptions(args, ['--window-days', '--wait', '--wait-timeout', '--idempotency-key', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--window-days', '--wait', '--wait-timeout', '--idempotency-key', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['window_days', 'idempotency_key', 'wait', 'wait_timeout', 'team_id']);
   rejectInputFlagConflicts(input, [['--window-days', 'window_days'], ['--idempotency-key', 'idempotency_key'], ['--wait', 'wait'], ['--wait-timeout', 'wait_timeout'], ['--team', 'team_id']], args);
@@ -106,7 +106,7 @@ async function resolveLatestDreamRun(context, teamId) {
   const runsRes = await context.client.request({
     method: 'GET',
     path: '/api/v1/me/dream/runs',
-    query: compact({ status: 'succeeded', limit: 1, team_id: teamId }),
+    query: compact({ status: 'succeeded', limit: 20, team_id: teamId }),
     retry: 'bounded'
   });
   const runsData = runsRes.data;
@@ -151,6 +151,10 @@ async function digestDream(args, io, context) {
   const explicitRunId = positionalRunId ?? input?.run_id ?? null;
   if (explicitRunId && useLatest) throw new UsageError('Cannot combine <run-id> with --latest.');
   if (!explicitRunId && !useLatest) throw new UsageError('dream digest requires <run-id> or --latest.');
+  if (explicitRunId !== null) {
+    if (typeof explicitRunId !== 'string' || !explicitRunId.trim()) throw new UsageError('dream digest requires a valid <run-id>.');
+    encodePathSegment(explicitRunId.trim(), 'run ID');
+  }
   const rawKind = optionValue(args, '--kind') ?? input?.kind ?? null;
   const rawLimit = optionValue(args, '--limit') ?? input?.limit ?? null;
   const rawOffset = optionValue(args, '--offset') ?? input?.offset ?? null;
@@ -162,21 +166,21 @@ async function digestDream(args, io, context) {
   const offset = rawOffset === null ? undefined : parseIntegerInRange(rawOffset, '--offset', { min: 0, max: 1_000_000 });
   const teamId = optionValue(args, '--team') ?? input?.team_id;
 
-  let runId = explicitRunId;
+  let runId = explicitRunId ? explicitRunId.trim() : null;
   if (!runId) {
     const resolved = await resolveLatestDreamRun(context, teamId);
-    if (resolved.inlineDigest) {
+    if (resolved.inlineDigest && kind === 'digest' && !offset) {
       return { data: { run_id: null, digest: resolved.inlineDigest, items: [resolved.inlineDigest] } };
     }
     if (!resolved.runId) {
-      return { data: { run_id: null, digest: null, items: [] } };
+      return { data: { run_id: null, ...(kind === 'digest' ? { digest: null } : {}), items: [] } };
     }
     runId = resolved.runId;
   }
 
   const response = await context.client.request({
     method: 'GET',
-    path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}/outcomes`,
+    path: `/api/v1/me/dream/runs/${encodePathSegment(String(runId).trim(), 'run ID')}/outcomes`,
     query: compact({ team_id: teamId, limit, offset, kind }),
     retry: 'bounded'
   });
@@ -186,7 +190,8 @@ async function digestDream(args, io, context) {
   const items = Array.isArray(payload.items)
     ? payload.items
     : Array.isArray(payload.outcomes) ? payload.outcomes : [];
-  if (kind === 'digest' && Array.isArray(payload.items) && items.length > 0 && (items[0]?.kind !== 'digest' || !items[0]?.digest_summary)) {
+  const hasDigestFields = (item) => Boolean(item?.digest_summary ?? item?.summary ?? item?.title ?? item?.content);
+  if (kind === 'digest' && items.length > 0 && ((items[0]?.kind && items[0].kind !== 'digest') || !hasDigestFields(items[0]))) {
     throw new ServiceClientError('Invalid Dream digest response from server.', {
       code: 'INVALID_RESPONSE',
       httpStatus: response.status,
@@ -197,6 +202,7 @@ async function digestDream(args, io, context) {
   return {
     data: {
       ...payload,
+      items,
       run_id: payload.run_id ?? runId,
       ...(kind === 'digest' ? { digest } : {})
     }
@@ -234,13 +240,15 @@ async function cancelDream(args, io, context) {
   rejectInputFlagConflicts(input, [['--team', 'team_id']], args);
   const positionalRunId = positional(args);
   if (positionalRunId && input?.run_id !== undefined) throw new UsageError('Dream run ID cannot be supplied both positionally and in --input.');
-  const runId = positionalRunId ?? input?.run_id;
-  if (!runId) throw new UsageError('dream cancel requires a run ID.');
+  const rawRunId = positionalRunId ?? input?.run_id;
+  if (typeof rawRunId !== 'string' || !rawRunId.trim()) throw new UsageError('dream cancel requires a run ID.');
+  const runId = rawRunId.trim();
+  encodePathSegment(runId, 'run ID');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   await confirmRemoteAction(args, io, `Cancel Dream run ${runId}?`);
   return await context.client.request({
     method: 'POST',
-    path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}/cancel`,
+    path: `/api/v1/me/dream/runs/${encodePathSegment(runId, 'run ID')}/cancel`,
     query: compact({ team_id: teamId }),
     body: {},
     sideEffect: true
@@ -248,18 +256,20 @@ async function cancelDream(args, io, context) {
 }
 
 async function showDream(args, io, context) {
-  assertKnownOptions(args, ['--wait', '--wait-timeout', '--team', '--receipt-out', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--wait', '--wait-timeout', '--team', '--receipt-out', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['run_id', 'wait', 'wait_timeout', 'team_id']);
   rejectInputFlagConflicts(input, [['--wait', 'wait'], ['--wait-timeout', 'wait_timeout'], ['--team', 'team_id']], args);
   const positionalRunId = positional(args);
   if (positionalRunId && input?.run_id !== undefined) throw new UsageError('Dream run ID cannot be supplied both positionally and in --input.');
-  const runId = positionalRunId ?? input?.run_id;
-  if (!runId) throw new UsageError('dream show requires a run ID.');
+  const rawRunId = positionalRunId ?? input?.run_id;
+  if (typeof rawRunId !== 'string' || !rawRunId.trim()) throw new UsageError('dream show requires a run ID.');
+  const runId = rawRunId.trim();
+  encodePathSegment(runId, 'run ID');
   const wait = hasFlag(args, '--wait') || booleanInput(input, 'wait');
   const waitTimeout = parseIntegerInRange(optionValue(args, '--wait-timeout') ?? input?.wait_timeout ?? 120000, '--wait-timeout', { min: 1, max: 2_147_483_647 });
   const teamId = optionValue(args, '--team') ?? input?.team_id;
-  let response = await context.client.request({ method: 'GET', path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}`, query: compact({ team_id: teamId }), retry: 'bounded' });
+  let response = await context.client.request({ method: 'GET', path: `/api/v1/me/dream/runs/${encodePathSegment(runId, 'run ID')}`, query: compact({ team_id: teamId }), retry: 'bounded' });
   if (wait) response = { ...response, data: await waitForDream(context, runId, args, response.data, waitTimeout, teamId) };
   const run = response.data?.run;
   const candidateItemIds = Array.isArray(response.data?.items) ? response.data.items.map((item) => item?.id).filter(Boolean) : [];
@@ -269,16 +279,18 @@ async function showDream(args, io, context) {
 }
 
 async function applyDream(args, io, context) {
-  assertKnownOptions(args, ['--item', '--from', '--yes', '--team', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--item', '--from', '--yes', '--team', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['run_id', 'item_id', 'from', 'team_id']);
   rejectInputFlagConflicts(input, [['--item', 'item_id'], ['--from', 'from'], ['--team', 'team_id']], args);
   const positionalRunId = positional(args);
   if (positionalRunId && input?.run_id !== undefined) throw new UsageError('Dream run ID cannot be supplied both positionally and in --input.');
-  const runId = positionalRunId ?? input?.run_id;
+  const rawRunId = positionalRunId ?? input?.run_id;
   const itemId = optionValue(args, '--item') ?? input?.item_id;
   const fromPath = optionValue(args, '--from') ?? input?.from;
-  if (!runId || !itemId || !fromPath) throw new UsageError('dream apply requires <run-id>, --item, and --from <view.json>.');
+  if (typeof rawRunId !== 'string' || !rawRunId.trim() || !itemId || !fromPath) throw new UsageError('dream apply requires <run-id>, --item, and --from <view.json>.');
+  const runId = rawRunId.trim();
+  encodePathSegment(runId, 'run ID');
   const teamId = optionValue(args, '--team') ?? input?.team_id;
   const receipt = await readAndValidateReceipt(fromPath, { baseUrl: context.baseUrl, resource: `dream-run:${runId}`, scope: teamId ?? 'personal' });
   const parsedSettingsVersion = Number(receipt.settingsVersion);
@@ -291,7 +303,7 @@ async function applyDream(args, io, context) {
   await confirmRemoteAction(args, io, 'Apply this Dream candidate to memory?');
   const response = await context.client.request({
     method: 'POST',
-    path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}/confirm`,
+    path: `/api/v1/me/dream/runs/${encodePathSegment(runId, 'run ID')}/confirm`,
     query: compact({ team_id: teamId }),
     body: { item_id: itemId, expected_run_version: String(receipt.displayedRevision), expected_settings_version: Number(receipt.settingsVersion) },
     sideEffect: true
@@ -308,7 +320,7 @@ async function waitForDream(context, runId, args, initial = null, timeoutOverrid
     if (context.signal?.aborted) throw new InterruptedError(`Dream wait interrupted; run ${runId} remains available for show.`, { data: { run_id: runId }, nextAction: `Run \`xmemo dream show ${runId}\` to continue checking.` });
     if (!data) {
       try {
-        data = (await context.client.request({ method: 'GET', path: `/api/v1/me/dream/runs/${encodeURIComponent(runId)}`, query: compact({ team_id: teamIdOverride ?? optionValue(args, '--team') }), retry: 'bounded', timeoutMs: Math.max(1, deadline - Date.now()) })).data;
+        data = (await context.client.request({ method: 'GET', path: `/api/v1/me/dream/runs/${encodePathSegment(String(runId).trim(), 'run ID')}`, query: compact({ team_id: teamIdOverride ?? optionValue(args, '--team') }), retry: 'bounded', timeoutMs: Math.max(1, deadline - Date.now()) })).data;
       } catch (error) {
         error.data = { ...(error.data ?? {}), run_id: runId };
         error.nextAction = `Run \`xmemo dream show ${runId}\` to continue checking.`;
@@ -334,8 +346,20 @@ async function run(command, args, io, handler, preflight = null) {
     await preflightServiceHandler(handler, args, io);
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
-    if (outputJson) writeSuccess(io, command, response?.data ?? response, response?.meta ?? {});
-    else writeHumanServiceResult(io, command, response?.data ?? response, response?.meta ?? {});
+    const data = response?.data ?? response;
+    const etag = response?.meta?.etag ?? response?.etag;
+    const requestId = response?.meta?.requestId ?? response?.requestId;
+    const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);
+    const nextCursor = response?.meta?.nextCursor ?? response?.nextCursor ?? data?.next_cursor ?? null;
+    const meta = {
+      ...(etag ? { etag } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(idempotencyReplayed ? { idempotencyReplayed } : {}),
+      ...(nextCursor !== null ? { nextCursor } : {}),
+      ...(response?.meta ?? {})
+    };
+    if (outputJson) writeSuccess(io, command, data, meta);
+    else writeHumanServiceResult(io, command, data, meta);
     return 0;
   } catch (error) {
     if (outputJson) writeFailure(io, command, error);

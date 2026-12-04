@@ -259,12 +259,16 @@ async function pluginInstall(args, io) {
       let cliAvailable = false;
       const detectCmd = plugin.detect?.command ?? plugin.install?.[0];
       const detectArgs = plugin.detect?.args ?? ['--version'];
-      try {
-        const hRes = await execPluginProcess(detectCmd, detectArgs, io);
-        if (hRes.code === 0) {
-          cliAvailable = true;
-        }
-      } catch {}
+      if (dryRun) {
+        cliAvailable = true;
+      } else {
+        try {
+          const hRes = await execPluginProcess(detectCmd, detectArgs, io);
+          if (hRes.code === 0) {
+            cliAvailable = true;
+          }
+        } catch {}
+      }
 
       const catalogEntry = plugin.install?.[plugin.install.length - 1];
       const cliLabel = detectCmd.charAt(0).toUpperCase() + detectCmd.slice(1) + ' CLI';

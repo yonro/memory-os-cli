@@ -1,4 +1,4 @@
-import { hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
+import { encodePathSegment, hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
 import { writeLine } from '../core/io.js';
 import { assertKnownOptions, assertNoUnknownInputFields, optionalBooleanInput, PAGINATION_CURSOR_FIELD, readJsonInput, rejectInputFlagConflicts } from '../api/input.js';
@@ -44,7 +44,16 @@ export async function memoryCommand(args, io) {
   if (subcommand === 'add') return await runServiceCommand('memory.add', args.slice(1), io, memoryAdd, validateMemoryAdd);
   if (subcommand === 'search') return await runServiceCommand('memory.search', args.slice(1), io, memorySearch, validateMemorySearch);
   if (subcommand === 'read') return await runServiceCommand('memory.read', args.slice(1), io, memoryRead, validateMemoryRead);
-  if (subcommand === 'update') return await runServiceCommand('memory.update', args.slice(1), io, memoryUpdate, validateMemoryUpdate);
+  if (subcommand === 'update') {
+    let preparedUpdate;
+    return await runServiceCommand(
+      'memory.update',
+      args.slice(1),
+      io,
+      (a, s, c) => memoryUpdate(a, s, c, preparedUpdate),
+      async (a, s) => { preparedUpdate = await validateMemoryUpdate(a, s); }
+    );
+  }
   if (subcommand === 'list') return await runServiceCommand('memory.list', args.slice(1), io, memoryList, validateMemoryList);
   if (subcommand === 'stats') return await runServiceCommand('memory.stats', args.slice(1), io, memoryStats, validateMemoryStats);
   if (subcommand === 'relationships') return await runServiceCommand('memory.relationships', args.slice(1), io, memoryRelationships, validateMemoryRelationships);
@@ -221,14 +230,14 @@ async function validateMemoryAdd(args, io) {
 
 async function memoryRead(args, io, context) {
   const input = await readJsonInput(args, io);
-  const memoryId = singlePositional(args, 'memory read') ?? input?.memory_id;
+  const memoryId = (singlePositional(args, 'memory read') ?? input?.memory_id).trim();
   const rawOffset = optionValue(args, '--offset') ?? input?.offset;
   const rawLimit = optionValue(args, '--limit') ?? input?.limit;
   const offset = rawOffset !== undefined && rawOffset !== null ? parseIntegerInRange(rawOffset, '--offset', { min: 0, max: Number.MAX_SAFE_INTEGER }) : undefined;
   const limit = rawLimit !== undefined && rawLimit !== null ? parseIntegerInRange(rawLimit, '--limit', { min: 1, max: 1_000_000 }) : undefined;
   const response = await context.client.request({
     method: 'GET',
-    path: `/api/v1/memories/${encodeURIComponent(memoryId)}/explain`,
+    path: `/api/v1/memories/${encodePathSegment(memoryId, 'memory ID')}/explain`,
     query: compact({
       team_id: optionValue(args, '--team') ?? input?.team_id,
       bucket: optionValue(args, '--bucket') ?? input?.bucket,
@@ -242,14 +251,16 @@ async function memoryRead(args, io, context) {
   const record = payload?.memory ?? payload?.item ?? payload?.record ?? payload;
   if ((offset !== undefined || limit !== undefined) && record && typeof record.content === 'string') {
     const start = offset ?? 0;
-    const totalChars = record.content.length;
-    const sliced = limit !== undefined ? record.content.slice(start, start + limit) : record.content.slice(start);
+    const chars = Array.from(record.content);
+    const totalChars = chars.length;
+    const slicedChars = limit !== undefined ? chars.slice(start, start + limit) : chars.slice(start);
+    const sliced = slicedChars.join('');
     record.content = sliced;
     record.content_offset = start;
     record.content_total_chars = totalChars;
-    record.truncated = start > 0 || (start + sliced.length < totalChars);
-    if (start + sliced.length < totalChars) {
-      record.next_offset = start + sliced.length;
+    record.truncated = start > 0 || (start + slicedChars.length < totalChars);
+    if (start + slicedChars.length < totalChars) {
+      record.next_offset = start + slicedChars.length;
     }
   }
   return {
@@ -265,7 +276,9 @@ async function validateMemoryRead(args, io) {
   rejectInputFlagConflicts(input, [['--team', 'team_id'], ['--bucket', 'bucket'], ['--scope', 'scope'], ['--query', 'query'], ['--offset', 'offset'], ['--limit', 'limit']], args);
   const positionalId = singlePositional(args, 'memory read');
   if (positionalId && input?.memory_id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally and in --input.');
-  if (typeof (positionalId ?? input?.memory_id) !== 'string' || !(positionalId ?? input?.memory_id).trim()) throw new UsageError('memory read requires a memory ID.');
+  const memoryId = positionalId ?? input?.memory_id;
+  if (typeof memoryId !== 'string' || !memoryId.trim()) throw new UsageError('memory read requires a memory ID.');
+  encodePathSegment(memoryId.trim(), 'memory ID');
   optionalRange(optionValue(args, '--offset') ?? input?.offset, '--offset', 0, Number.MAX_SAFE_INTEGER);
   optionalRange(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 1_000_000);
 }
@@ -301,6 +314,7 @@ async function validateMemoryUpdate(args, io) {
   if ((positionalId || flagId) && input?.memory_id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally/via flags and in --input.');
   const memoryId = positionalId ?? flagId ?? input?.memory_id;
   if (typeof memoryId !== 'string' || !memoryId.trim()) throw new UsageError('memory update requires a memory ID.');
+  encodePathSegment(memoryId.trim(), 'memory ID');
   const filePath = optionValue(args, '--file');
   if (filePath && optionValue(args, '--content') !== null) throw new UsageError('Provide either --content or --file, not both.');
   if (filePath && input?.content !== undefined) throw new UsageError('Cannot combine --file with input.content.');
@@ -310,7 +324,8 @@ async function validateMemoryUpdate(args, io) {
   }
   const metadata = parseMetadataFlag(optionValue(args, '--metadata'), input?.metadata);
   const expectedVersion = optionalRange(optionValue(args, '--expected-version') ?? input?.expected_version, '--expected-version', 1, Number.MAX_SAFE_INTEGER);
-  const hasMutable = [
+  const hasExplicitNullableClear = input?.semantic_key === null || input?.expires_at === null;
+  const hasMutable = hasExplicitNullableClear || [
     content,
     optionValue(args, '--path') ?? input?.path,
     optionValue(args, '--type') ?? optionValue(args, '--memory-type') ?? input?.memory_type,
@@ -323,12 +338,13 @@ async function validateMemoryUpdate(args, io) {
   if (!hasMutable) {
     throw new UsageError('memory update requires at least one field to update (--content, --file, --path, --type, --metadata, --bucket, --scope, --semantic-key, or --expires-at).');
   }
-  return { memoryId: memoryId.trim(), content, metadata, expectedVersion };
+  return { memoryId: memoryId.trim(), content, metadata, expectedVersion, input };
 }
 
-async function memoryUpdate(args, io, context) {
-  const input = await readJsonInput(args, io);
-  const { memoryId, content, metadata, expectedVersion } = await validateMemoryUpdate(args, io);
+async function memoryUpdate(args, io, context, prepared = null) {
+  const validated = prepared ?? await validateMemoryUpdate(args, io);
+  const { memoryId, content, metadata, expectedVersion } = validated;
+  const input = validated.input ?? await readJsonInput(args, io);
   const ifMatch = optionValue(args, '--if-match') ?? input?.if_match ?? (expectedVersion !== undefined ? String(expectedVersion) : undefined);
   const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
   const body = compact({
@@ -342,9 +358,11 @@ async function memoryUpdate(args, io, context) {
     expires_at: optionValue(args, '--expires-at') ?? input?.expires_at,
     expected_version: expectedVersion
   });
+  if (optionValue(args, '--semantic-key') === null && input?.semantic_key === null) body.semantic_key = null;
+  if (optionValue(args, '--expires-at') === null && input?.expires_at === null) body.expires_at = null;
   const response = await context.client.request({
     method: 'PATCH',
-    path: `/v1/memories/${encodeURIComponent(memoryId)}`,
+    path: `/v1/memories/${encodePathSegment(memoryId, 'memory ID')}`,
     body,
     ifMatch,
     idempotencyKey,
@@ -409,6 +427,7 @@ async function validateMemoryRelationships(args, io) {
   if ((positionalId || flagId) && input?.memory_id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally/via flags and in --input.');
   const memoryId = positionalId ?? flagId ?? input?.memory_id;
   if (typeof memoryId !== 'string' || !memoryId.trim()) throw new UsageError('memory relationships requires a logical memory ID.');
+  encodePathSegment(memoryId.trim(), 'memory ID');
   optionalRange(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 100);
 }
 
@@ -418,7 +437,7 @@ async function memoryRelationships(args, io, context) {
   const limit = optionalRange(optionValue(args, '--limit') ?? input?.limit, '--limit', 1, 100);
   const response = await context.client.request({
     method: 'GET',
-    path: `/v1/memories/${encodeURIComponent(memoryId)}/relationships`,
+    path: `/v1/memories/${encodePathSegment(memoryId, 'memory ID')}/relationships`,
     query: compact({
       limit,
       cursor: optionValue(args, '--cursor') ?? input?.cursor
@@ -434,7 +453,7 @@ async function memoryRelationships(args, io, context) {
 
 async function memoryDelete(args, io, context) {
   const input = await readJsonInput(args, io);
-  const memoryId = singlePositional(args, 'memory delete') ?? optionValue(args, '--id') ?? input?.id;
+  const memoryId = (singlePositional(args, 'memory delete') ?? optionValue(args, '--id') ?? input?.id).trim();
   const reason = optionValue(args, '--reason') ?? input?.reason;
   const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
   await confirmRemoteAction(args, io, `Soft-delete memory ${memoryId}?`, `Confirmation required to soft-delete memory ${memoryId}; rerun with --yes.`);
@@ -444,7 +463,7 @@ async function memoryDelete(args, io, context) {
   }
   return await context.client.request({
     method: 'POST',
-    path: `/v1/memories/${encodeURIComponent(memoryId)}/forget`,
+    path: `/v1/memories/${encodePathSegment(memoryId, 'memory ID')}/forget`,
     body,
     idempotencyKey,
     sideEffect: true
@@ -462,11 +481,12 @@ async function validateMemoryDelete(args, io) {
   if ((positionalId || flagId) && input?.id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally/via flags and in --input.');
   const id = positionalId ?? flagId ?? input?.id;
   if (typeof id !== 'string' || !id.trim()) throw new UsageError('memory delete requires a memory ID.');
+  encodePathSegment(id.trim(), 'memory ID');
 }
 
 async function memoryRestore(args, io, context) {
   const input = await readJsonInput(args, io);
-  const memoryId = singlePositional(args, 'memory restore') ?? optionValue(args, '--id') ?? input?.id;
+  const memoryId = (singlePositional(args, 'memory restore') ?? optionValue(args, '--id') ?? input?.id).trim();
   const idempotencyKey = optionValue(args, '--idempotency-key') ?? input?.idempotency_key;
   await confirmRemoteAction(args, io, `Restore memory ${memoryId}?`, `Confirmation required to restore memory ${memoryId}; rerun with --yes.`);
   const reason = optionValue(args, '--reason') ?? input?.reason;
@@ -477,7 +497,7 @@ async function memoryRestore(args, io, context) {
   try {
     return await context.client.request({
       method: 'POST',
-      path: `/v1/memories/${encodeURIComponent(memoryId)}/restore`,
+      path: `/v1/memories/${encodePathSegment(memoryId, 'memory ID')}/restore`,
       body,
       idempotencyKey,
       sideEffect: true
@@ -506,6 +526,7 @@ async function validateMemoryRestore(args, io) {
   if ((positionalId || flagId) && input?.id !== undefined) throw new UsageError('Memory ID cannot be supplied both positionally/via flags and in --input.');
   const id = positionalId ?? flagId ?? input?.id;
   if (typeof id !== 'string' || !id.trim()) throw new UsageError('memory restore requires a memory ID.');
+  encodePathSegment(id.trim(), 'memory ID');
 }
 
 async function memoryList(args, io, context) {
@@ -536,7 +557,7 @@ async function memoryList(args, io, context) {
 
   function matchesItem(item) {
     if (typedPrefix !== null) {
-      if (!matchesPathPrefix(item?.path ?? item?.memory_path, typedPrefix, exactPath)) {
+      if (!matchesPathPrefix(item?.path ?? item?.memory_path, typedPrefix, exactPath, Boolean(projectArg))) {
         return false;
       }
     }
@@ -699,9 +720,11 @@ async function memoryList(args, io, context) {
     }
 
     const variants = buildServerPrefixVariants(typedPrefix);
+    let lastPage = null;
     for (const variant of variants) {
       const page = await fetchPageAdaptive({ path_prefix: variant, offset }, limit);
-      if (page.memories.length > 0 || (page.total !== undefined && page.total > 0) || offset > 0) {
+      lastPage = page;
+      if (page.memories.length > 0 || (page.total !== undefined && page.total > 0)) {
         const unified = page.memories.map((item) => unifyMemoryItem(item, { score: null }));
         const responseData = {
           total: page.total ?? unified.length,
@@ -721,6 +744,26 @@ async function memoryList(args, io, context) {
           }
         };
       }
+    }
+    if (offset > 0 && lastPage) {
+      const unified = lastPage.memories.map((item) => unifyMemoryItem(item, { score: null }));
+      const responseData = {
+        total: lastPage.total ?? unified.length,
+        memories: unified,
+        items: unified
+      };
+      for (let i = 0; i < unified.length; i += 1) {
+        responseData[i] = unified[i];
+      }
+      return {
+        data: responseData,
+        meta: {
+          warnings,
+          nextCursor: (lastPage.total !== null && lastPage.total !== undefined && offset + unified.length < lastPage.total)
+            ? String(offset + unified.length)
+            : null
+        }
+      };
     }
   }
 
@@ -828,20 +871,25 @@ async function validateMemoryList(args, io) {
     ['--limit', 'limit'],
     ['--offset', 'offset']
   ], args);
+  for (const field of ['path_prefix', 'project', 'query', 'filter', 'type', 'sort_by', 'sort_order']) {
+    if (input?.[field] !== undefined && input?.[field] !== null && typeof input[field] !== 'string') {
+      throw new UsageError(`input.${field} must be a string.`);
+    }
+  }
   const sortOrder = optionValue(args, '--sort-order') ?? input?.sort_order;
-  if (sortOrder !== undefined && !['asc', 'desc'].includes(String(sortOrder).toLowerCase())) {
+  if (sortOrder !== undefined && sortOrder !== null && !['asc', 'desc'].includes(String(sortOrder).toLowerCase())) {
     throw new UsageError('--sort-order must be asc or desc.');
   }
 
   const pathPrefix = optionValue(args, '--path-prefix') ?? input?.path_prefix;
   const project = optionValue(args, '--project') ?? input?.project;
-  if (pathPrefix !== undefined && project !== undefined) {
+  if (pathPrefix !== undefined && pathPrefix !== null && project !== undefined && project !== null) {
     throw new UsageError('Cannot supply both --path-prefix and --project.');
   }
 
   const query = optionValue(args, '--query') ?? input?.query;
   const filter = optionValue(args, '--filter') ?? input?.filter;
-  if (query !== undefined && filter !== undefined && query !== filter) {
+  if (query !== undefined && query !== null && filter !== undefined && filter !== null && query !== filter) {
     throw new UsageError('Cannot supply both --query and --filter.');
   }
 
@@ -860,7 +908,7 @@ async function validateMemoryList(args, io) {
 }
 
 async function memorySearch(args, io, context) {
-  assertKnownOptions(args, ['--limit', '--team', '--bucket', '--path', '--prefer-working', '--expand-documents', '--keyword', '--exact', ...TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--limit', '--team', '--bucket', '--path', '--prefer-working', '--expand-documents', '--keyword', '--exact', ...TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['query', 'limit', 'team_id', 'bucket', 'path', 'prefer_working', 'expand_documents', 'keyword', 'exact', ...TIME_FILTER_INPUT_FIELDS]);
   rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--team', 'team_id'], ['--bucket', 'bucket'], ['--path', 'path'], ['--prefer-working', 'prefer_working'], ['--expand-documents', 'expand_documents'], ['--keyword', 'keyword'], ['--exact', 'exact'], ...TIME_FILTER_CONFLICT_PAIRS], args);
@@ -907,7 +955,7 @@ async function memorySearch(args, io, context) {
 }
 
 async function validateMemorySearch(args, io) {
-  assertKnownOptions(args, ['--limit', '--team', '--bucket', '--path', '--prefer-working', '--expand-documents', '--keyword', '--exact', ...TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--limit', '--team', '--bucket', '--path', '--prefer-working', '--expand-documents', '--keyword', '--exact', ...TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['query', 'limit', 'team_id', 'bucket', 'path', 'prefer_working', 'expand_documents', 'keyword', 'exact', ...TIME_FILTER_INPUT_FIELDS]);
   rejectInputFlagConflicts(input, [['--limit', 'limit'], ['--team', 'team_id'], ['--bucket', 'bucket'], ['--path', 'path'], ['--prefer-working', 'prefer_working'], ['--expand-documents', 'expand_documents'], ['--keyword', 'keyword'], ['--exact', 'exact'], ...TIME_FILTER_CONFLICT_PAIRS], args);
@@ -923,7 +971,7 @@ async function validateMemorySearch(args, io) {
 }
 
 async function contextRecall(args, io, context) {
-  assertKnownOptions(args, ['--include-knowledge', '--max-tokens', '--max-items', '--team', '--expand-documents', ...CONTEXT_RECALL_TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--include-knowledge', '--max-tokens', '--max-items', '--team', '--expand-documents', ...CONTEXT_RECALL_TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['query', 'include_knowledge', 'team_id', 'scope', 'limit', 'max_items', 'max_tokens', 'path', 'bucket', 'memory_type', 'status', 'threshold', 'prefer_working', 'expand_documents', ...CONTEXT_RECALL_TIME_FILTER_INPUT_FIELDS]);
   rejectInputFlagConflicts(input, [['--team', 'team_id'], ['--include-knowledge', 'include_knowledge'], ['--max-tokens', 'max_tokens'], ['--max-items', 'max_items'], ['--expand-documents', 'expand_documents'], ...CONTEXT_RECALL_TIME_FILTER_CONFLICT_PAIRS], args);
@@ -1017,7 +1065,7 @@ async function contextRecall(args, io, context) {
 }
 
 async function validateContextRecall(args, io) {
-  assertKnownOptions(args, ['--include-knowledge', '--max-tokens', '--max-items', '--team', '--expand-documents', ...CONTEXT_RECALL_TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--include-knowledge', '--max-tokens', '--max-items', '--team', '--expand-documents', ...CONTEXT_RECALL_TIME_FILTER_KNOWN_OPTIONS, '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['query', 'include_knowledge', 'team_id', 'scope', 'limit', 'max_items', 'max_tokens', 'path', 'bucket', 'memory_type', 'status', 'threshold', 'prefer_working', 'expand_documents', ...CONTEXT_RECALL_TIME_FILTER_INPUT_FIELDS]);
   rejectInputFlagConflicts(input, [['--team', 'team_id'], ['--include-knowledge', 'include_knowledge'], ['--max-tokens', 'max_tokens'], ['--max-items', 'max_items'], ['--expand-documents', 'expand_documents'], ...CONTEXT_RECALL_TIME_FILTER_CONFLICT_PAIRS], args);
@@ -1034,7 +1082,7 @@ async function validateContextRecall(args, io) {
 }
 
 async function stateSave(args, io, context) {
-  assertKnownOptions(args, ['--state-key', '--content', '--current-task', '--next-action', '--blocked-reason', '--bucket', '--scope', '--ttl-seconds', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--state-key', '--content', '--current-task', '--next-action', '--blocked-reason', '--bucket', '--scope', '--ttl-seconds', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['state_key', 'content', 'current_task', 'next_action', 'blocked_reason', 'metadata', 'source', 'bucket', 'scope', 'path', 'ttl_seconds']);
   rejectInputFlagConflicts(input, [['--state-key', 'state_key'], ['--content', 'content'], ['--current-task', 'current_task'], ['--next-action', 'next_action'], ['--blocked-reason', 'blocked_reason'], ['--bucket', 'bucket'], ['--scope', 'scope'], ['--ttl-seconds', 'ttl_seconds']], args);
@@ -1055,7 +1103,7 @@ async function stateSave(args, io, context) {
 }
 
 async function stateRestore(args, io, context) {
-  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['state_key', 'bucket', 'scope']);
   rejectInputFlagConflicts(input, [['--state-key', 'state_key'], ['--bucket', 'bucket'], ['--scope', 'scope']], args);
@@ -1068,7 +1116,7 @@ async function stateRestore(args, io, context) {
 }
 
 async function validateStateSave(args, io) {
-  assertKnownOptions(args, ['--state-key', '--content', '--current-task', '--next-action', '--blocked-reason', '--bucket', '--scope', '--ttl-seconds', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--state-key', '--content', '--current-task', '--next-action', '--blocked-reason', '--bucket', '--scope', '--ttl-seconds', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['state_key', 'content', 'current_task', 'next_action', 'blocked_reason', 'metadata', 'source', 'bucket', 'scope', 'path', 'ttl_seconds']);
   rejectInputFlagConflicts(input, [['--state-key', 'state_key'], ['--content', 'content'], ['--current-task', 'current_task'], ['--next-action', 'next_action'], ['--blocked-reason', 'blocked_reason'], ['--bucket', 'bucket'], ['--scope', 'scope'], ['--ttl-seconds', 'ttl_seconds']], args);
@@ -1078,14 +1126,14 @@ async function validateStateSave(args, io) {
 }
 
 async function validateStateRestore(args, io) {
-  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['state_key', 'bucket', 'scope']);
   rejectInputFlagConflicts(input, [['--state-key', 'state_key'], ['--bucket', 'bucket'], ['--scope', 'scope']], args);
 }
 
 async function validateRestartSnapshot(args, io) {
-  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['session_id', 'state_key', 'timeline_limit', 'reminder_limit', 'decision_limit', 'metadata', 'source', 'bucket', 'scope', 'path', 'ttl_seconds']);
   rejectInputFlagConflicts(input, [['--state-key', 'state_key'], ['--bucket', 'bucket'], ['--scope', 'scope']], args);
@@ -1096,7 +1144,7 @@ async function validateRestartSnapshot(args, io) {
 }
 
 async function restartSnapshot(args, io, context) {
-  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--state-key', '--bucket', '--scope', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['session_id', 'state_key', 'timeline_limit', 'reminder_limit', 'decision_limit', 'metadata', 'source', 'bucket', 'scope', 'path', 'ttl_seconds']);
   rejectInputFlagConflicts(input, [['--state-key', 'state_key'], ['--bucket', 'bucket'], ['--scope', 'scope']], args);
@@ -1114,7 +1162,7 @@ async function restartSnapshot(args, io, context) {
 }
 
 async function restartRestore(args, io, context) {
-  assertKnownOptions(args, ['--snapshot-id', '--state-key', '--bucket', '--scope', '--preview', '--apply', '--yes', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--snapshot-id', '--state-key', '--bucket', '--scope', '--preview', '--apply', '--yes', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['snapshot_id', 'source_session_id', 'target_session_id', 'state_key', 'restore_state', 'record_restore_event', 'ttl_seconds', 'source', 'bucket', 'scope']);
   rejectInputFlagConflicts(input, [['--snapshot-id', 'snapshot_id'], ['--state-key', 'state_key'], ['--bucket', 'bucket'], ['--scope', 'scope']], args);
@@ -1129,7 +1177,7 @@ async function restartRestore(args, io, context) {
 }
 
 async function validateRestartRestore(args, io) {
-  assertKnownOptions(args, ['--snapshot-id', '--state-key', '--bucket', '--scope', '--preview', '--apply', '--yes', '--input', '--timeout-ms', '--base-url', '--url', '--allow-legacy-credential', '--json']);
+  assertKnownOptions(args, ['--snapshot-id', '--state-key', '--bucket', '--scope', '--preview', '--apply', '--yes', '--input', '--timeout-ms', '--deadline', '--base-url', '--url', '--allow-legacy-credential', '--json']);
   const input = await readJsonInput(args, io);
   assertNoUnknownInputFields(input, ['snapshot_id', 'source_session_id', 'target_session_id', 'state_key', 'restore_state', 'record_restore_event', 'ttl_seconds', 'source', 'bucket', 'scope']);
   rejectInputFlagConflicts(input, [['--snapshot-id', 'snapshot_id'], ['--state-key', 'state_key'], ['--bucket', 'bucket'], ['--scope', 'scope']], args);
@@ -1147,9 +1195,15 @@ async function runServiceCommand(command, args, io, handler, validate = null) {
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
     const data = response?.data ?? response;
+    const etag = response?.meta?.etag ?? response?.etag;
+    const requestId = response?.meta?.requestId ?? response?.requestId;
+    const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);
     const meta = {
+      ...(etag ? { etag } : {}),
+      ...(requestId ? { requestId } : {}),
+      ...(idempotencyReplayed ? { idempotencyReplayed } : {}),
       ...(response?.meta ?? {}),
-      nextCursor: response?.meta?.nextCursor ?? data?.next_cursor ?? data?.nextCursor ?? null
+      nextCursor: response?.meta?.nextCursor ?? response?.nextCursor ?? data?.next_cursor ?? data?.nextCursor ?? null
     };
     if (outputJson) writeSuccess(io, command, data, meta);
     else writeHumanServiceResult(io, command, data, meta);

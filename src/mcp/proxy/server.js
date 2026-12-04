@@ -205,6 +205,7 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
       redirect: 'error',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
     });
+    await delUpstream.body?.cancel?.().catch?.(() => {});
     response.statusCode = delUpstream.status;
     response.end();
     return;
@@ -261,36 +262,48 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
     }
   }
 
-  const upstream = await io.fetch(mcpUrl, {
-    method: 'POST',
-    headers: upstreamHeaders,
-    body,
-    redirect: 'error',
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
-  });
-
-  response.statusCode = upstream.status;
-  for (const header of ['content-type', 'mcp-session-id']) {
-    const value = upstream.headers?.get?.(header);
-    if (value) {
-      response.setHeader(header, value);
+  const clientAbort = new AbortController();
+  const onClientClose = () => {
+    if (!response.writableEnded) {
+      clientAbort.abort();
     }
-  }
+  };
+  response.once?.('close', onClientClose);
 
-  if (upstream.body?.getReader) {
-    const reader = upstream.body.getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) response.write(Buffer.from(value));
+  try {
+    const upstream = await io.fetch(mcpUrl, {
+      method: 'POST',
+      headers: upstreamHeaders,
+      body,
+      redirect: 'error',
+      signal: AbortSignal.any([clientAbort.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)])
+    });
+
+    response.statusCode = upstream.status;
+    for (const header of ['content-type', 'mcp-session-id']) {
+      const value = upstream.headers?.get?.(header);
+      if (value) {
+        response.setHeader(header, value);
       }
-      response.end();
-    } finally {
-      reader.releaseLock();
     }
-  } else {
-    const buffer = Buffer.from(await upstream.arrayBuffer());
-    response.end(buffer);
+
+    if (upstream.body?.getReader) {
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) response.write(Buffer.from(value));
+        }
+        response.end();
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      response.end(buffer);
+    }
+  } finally {
+    response.off?.('close', onClientClose);
   }
 }

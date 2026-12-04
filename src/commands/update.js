@@ -24,7 +24,7 @@ export async function updateCommand(args, io) {
   }
 
   const outputJson = hasFlag(args, '--json');
-  const dryRun = hasFlag(args, '--dry-run');
+  const dryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
   const npmCommand = npmExecutable();
   const npmArgs = ['install', '-g', `${PACKAGE_NAME}@latest`];
   const report = {

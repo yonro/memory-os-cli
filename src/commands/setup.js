@@ -36,7 +36,8 @@ import {
 
 import {
   agentIdentity,
-  envReferenceIdentity
+  envReferenceIdentity,
+  peekAgentIdentity
 } from '../mcp/identity/device.js';
 import {
   confirmProfileInstall,
@@ -140,7 +141,8 @@ export async function setupCommand(args, io) {
           clientPlan.written = true;
         }
       } else {
-        const identity = writeConfig ? await agentIdentity(scanId, io.env) : envReferenceIdentity(scanId);
+        const omitHeaders = Boolean(client?.mcp?.omitIdentityHeaders);
+        const identity = (writeConfig && !omitHeaders) ? await agentIdentity(scanId, io.env) : await peekAgentIdentity(scanId, io.env);
         clientPlan = clientSetupPlan(scanId, client, setupPlan.mcpUrl, io.env, identity);
         clientPlan.configPath = target.configPath;
         if (writeConfig) {
@@ -174,18 +176,22 @@ export async function setupCommand(args, io) {
     }
 
     if (typeof client.setupRecipe === 'function') {
-      const identity = writeConfig ? await agentIdentity(clientId, io.env) : envReferenceIdentity(clientId);
+      const effectiveDryRun = dryRun || !writeConfig;
+      const identity = !effectiveDryRun ? await agentIdentity(clientId, io.env) : await peekAgentIdentity(clientId, io.env);
       setupPlan.selectedClient = await client.setupRecipe({
         setupPlan,
         optionArgs,
         io,
-        dryRun,
+        dryRun: effectiveDryRun,
         identity,
         client,
         force
       });
     } else {
-      const identity = (writeConfig || !dryRun) ? await agentIdentity(clientId, io.env) : envReferenceIdentity(clientId);
+      const omitHeaders = Boolean(client.mcp?.omitIdentityHeaders)
+        || (auth === 'oauth' && Boolean(client.mcp?.omitIdentityHeadersOnOAuth))
+        || (client.mcp?.configKind === 'local-proxy' && auth === 'oauth');
+      let identity = omitHeaders ? envReferenceIdentity(clientId) : await peekAgentIdentity(clientId, io.env);
       if (client.mcp?.configKind === 'local-proxy') {
         const proxyPort = parsePositiveInteger(optionValue(optionArgs, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
         setupPlan.selectedClient = copilotSetupPlan(setupPlan.mcpUrl, proxyPort, io.env, { auth });
@@ -373,6 +379,11 @@ export async function setupCommand(args, io) {
         await mergeCopilotMcpConfig(setupPlan.selectedClient.configPath, targetCopilotUrl, force);
         setupPlan.selectedClient.written = true;
       } else {
+        if (!omitHeaders) {
+          identity = await agentIdentity(clientId, io.env);
+          setupPlan.selectedClient.agentInstanceId = identity.agentInstanceId;
+          setupPlan.selectedClient.agentInstanceIdPath = identity.path;
+        }
         await client.writeConfig(setupPlan.selectedClient.configPath, setupPlan.mcpUrl, identity, { force, auth });
         setupPlan.selectedClient.written = true;
       }
