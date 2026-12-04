@@ -73,10 +73,20 @@ export function detectInstallChannel(skillRoot, env = process.env, platform = pr
   return 'manual';
 }
 
+function escapeDoubleQuotedShellPath(targetPath, isWindows) {
+  const str = String(targetPath ?? '').replace(/[\r\n\0]/g, '');
+  if (isWindows) {
+    return str.replace(/`/g, '``').replace(/\$/g, '`$').replace(/"/g, '`"');
+  }
+  return str.replace(/[\\"$`]/g, '\\$&');
+}
+
 export function getChannelInstructions(channel, skillRoot, platform = process.platform) {
   const isWindows = platform === 'win32';
   const doctorScript = path.join(skillRoot, 'scripts', 'xmemo-skill.mjs');
-  const verifyCommand = `node "${doctorScript}" doctor --anonymous`;
+  const safeDoctorScript = escapeDoubleQuotedShellPath(doctorScript, isWindows);
+  const safeSkillRoot = escapeDoubleQuotedShellPath(skillRoot, isWindows);
+  const verifyCommand = `node "${safeDoctorScript}" doctor --anonymous`;
 
   let primary = '';
   let fallback = '';
@@ -108,8 +118,8 @@ export function getChannelInstructions(channel, skillRoot, platform = process.pl
     case 'claude-code-project': {
       primary = 'xmemo skill update --client claude-code --project --yes';
       fallback = isWindows
-        ? `$env:XMEMO_SKILL_DIR="${skillRoot}"; $env:XMEMO_SKILL_FORCE="1"; irm https://xmemo.dev/skill/install.ps1 | iex`
-        : `curl -fsSL https://xmemo.dev/skill/install | XMEMO_SKILL_DIR="${skillRoot}" XMEMO_SKILL_FORCE=1 sh`;
+        ? `$env:XMEMO_SKILL_DIR="${safeSkillRoot}"; $env:XMEMO_SKILL_FORCE="1"; irm https://xmemo.dev/skill/install.ps1 | iex`
+        : `curl -fsSL https://xmemo.dev/skill/install | XMEMO_SKILL_DIR="${safeSkillRoot}" XMEMO_SKILL_FORCE=1 sh`;
       reloadHint = 'Restart your Claude Code session in this project to reload the updated skill.';
       break;
     }
@@ -117,8 +127,8 @@ export function getChannelInstructions(channel, skillRoot, platform = process.pl
     default: {
       primary = GITHUB_RELEASE_ARCHIVE_URL;
       fallback = isWindows
-        ? `irm "${GITHUB_RELEASE_ARCHIVE_URL}" -OutFile xmemo-skill.tar.gz; tar -xzf xmemo-skill.tar.gz -C "${skillRoot}"`
-        : `curl -fsSL -o xmemo-skill.tar.gz "${GITHUB_RELEASE_ARCHIVE_URL}" && tar -xzf xmemo-skill.tar.gz -C "${skillRoot}"`;
+        ? `irm "${GITHUB_RELEASE_ARCHIVE_URL}" -OutFile xmemo-skill.tar.gz; tar -xzf xmemo-skill.tar.gz -C "${safeSkillRoot}"`
+        : `curl -fsSL -o xmemo-skill.tar.gz "${GITHUB_RELEASE_ARCHIVE_URL}" && tar -xzf xmemo-skill.tar.gz -C "${safeSkillRoot}"`;
       reloadHint = 'Restart your agent session to reload the updated skill.';
       break;
     }

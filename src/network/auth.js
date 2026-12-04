@@ -213,6 +213,32 @@ export async function readStoredCredential(env) {
   const credentialPath = credentialsPath(env);
   const content = await readTextIfExists(credentialPath);
   if (!content.trim()) {
+    if (!env?.XMEMO_CONFIG_HOME && !env?.MEMORY_OS_CONFIG_HOME) {
+      const skillCredPath = path.join(userHome(env), '.xmemo', 'skill-credentials.json');
+      const skillContent = await readTextIfExists(skillCredPath);
+      if (skillContent.trim()) {
+        try {
+          const skillParsed = JSON.parse(skillContent);
+          const skillToken = stringValue(skillParsed, ['token']);
+          if (
+            skillToken
+            && skillParsed.credential_type !== 'temporary'
+            && skillParsed.plaintext_storage_consent === true
+          ) {
+            const boundOrigin = stringValue(skillParsed, ['origin']) ?? stringValue(skillParsed, ['baseUrl']);
+            return {
+              path: skillCredPath,
+              token: skillToken,
+              storage: stringValue(skillParsed, ['storage']) ?? 'plaintext-user-file',
+              encryption: 'none',
+              plaintextStorageConsent: true,
+              account: null,
+              metadata: boundOrigin ? { origin: boundOrigin, baseUrl: boundOrigin } : {}
+            };
+          }
+        } catch {}
+      }
+    }
     return { path: credentialPath, token: null };
   }
   const parsed = parseJsonConfig(content, credentialPath);

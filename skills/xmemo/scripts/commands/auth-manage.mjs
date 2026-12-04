@@ -1,5 +1,5 @@
 import {
-  credentialsPath,
+  getCredentialsPath,
   SCRIPT_COMMAND,
   EXIT_CODE,
   exitCodeForHttpStatus,
@@ -172,8 +172,9 @@ export async function handleAuthManage(ctx) {
         process.exit(EXIT_CODE.USER_ERROR);
       }
       try {
-        await saveToken(token, { credential_type: 'formal' }, { allowPlaintext: options.allowPlaintext, warn: true });
-        console.log(`✅ Credential stored in the explicitly approved user credential file: ${credentialsPath}`);
+        const targetCredPath = getCredentialsPath();
+        await saveToken(token, { credential_type: 'formal', origin: new URL(options.baseUrl).origin }, { allowPlaintext: options.allowPlaintext, warn: true });
+        console.log(`✅ Credential stored in the explicitly approved user credential file: ${targetCredPath}`);
         console.log('Token value was not printed. Project files were not modified.');
         process.exit(EXIT_CODE.SUCCESS);
       } catch (err) {

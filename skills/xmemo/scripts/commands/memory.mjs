@@ -47,8 +47,7 @@ export async function handleMemory(ctx) {
       if (options.json) {
         if (succeeded) {
           const payload = (data && typeof data === 'object') ? data : { result: data };
-          console.log(safeJson({ ok: true, ...payload }));
-          process.exit(EXIT_CODE.SUCCESS);
+          return flushJsonAndExit({ ok: true, ...payload }, EXIT_CODE.SUCCESS);
         }
         outputJsonFailure(data, res.statusCode, res.headers);
       }
@@ -96,13 +95,11 @@ export async function handleMemory(ctx) {
       if (options.json) {
         if (succeeded) {
           await checkUpdate(ctx);
-          console.log(safeJson(data));
-          process.exit(EXIT_CODE.SUCCESS);
+          return flushJsonAndExit(data, EXIT_CODE.SUCCESS);
         }
         if (data && typeof data === 'object' && data.error && typeof data.error === 'object') {
           const resolved = resolveRestFailure(data, res.statusCode, res.headers);
-          console.log(safeJson(data));
-          process.exit(resolved.exitCode);
+          return flushJsonAndExit(data, resolved.exitCode);
         }
         outputJsonFailure(data, res.statusCode, res.headers);
       }
@@ -162,8 +159,7 @@ export async function handleMemory(ctx) {
       };
 
       if (options.json) {
-        console.log(safeJson({ ok: true, ...projected }));
-        process.exit(EXIT_CODE.SUCCESS);
+        return flushJsonAndExit({ ok: true, ...projected }, EXIT_CODE.SUCCESS);
       }
 
       console.log(`Memory: ${sanitizeTerminalText(projected.id)} | Path: ${sanitizeTerminalText(projected.path || '(unknown)')} | Version: ${sanitizeTerminalText(projected.version || '(unknown)')}${projected.truncated ? ' [truncated]' : ''}`);

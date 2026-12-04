@@ -4,14 +4,12 @@ import { readStoredCredential, resolveCredentialToken, resolveEnvironmentToken }
 import { baseUrlOption } from '../network/base-url.js';
 import { assertServiceOrigin, createServiceClient } from './client.js';
 import { ServiceClientError } from './errors.js';
-
-const OPENCLAW_SENTINEL_REGEX = /^oc-sent-v2\.[A-Za-z0-9_-]+\.end$/;
-
-function isProxyEnvActive(env = {}) {
-  const proxy = env.HTTPS_PROXY || env.https_proxy;
-  const nodeProxy = env.NODE_USE_ENV_PROXY;
-  return Boolean(proxy && nodeProxy && nodeProxy !== '0' && String(nodeProxy).toLowerCase() !== 'false');
-}
+import {
+  isOpenClawSentinel,
+  isProxyEnvActive,
+  isSurrogateToken,
+  looksLikeOpenClawSentinel
+} from '../shared/origin-guard.js';
 
 export function assertCredentialOrigin({ baseUrl, token, tokenSource, credential = null, env = {}, allowLegacyCredential = false }) {
   if (!token) return;
@@ -19,7 +17,7 @@ export function assertCredentialOrigin({ baseUrl, token, tokenSource, credential
   const defaultOrigin = new URL(DEFAULT_SERVICE_URL).origin;
   const trimmedToken = typeof token === 'string' ? token.trim() : '';
 
-  if (trimmedToken.startsWith('hsurr:')) {
+  if (isSurrogateToken(trimmedToken)) {
     if (targetOrigin !== defaultOrigin) {
       throw new ServiceClientError(`Meta Muse surrogate credentials are restricted to ${defaultOrigin} and cannot be sent to ${targetOrigin}.`, {
         code: 'CREDENTIAL_ORIGIN_MISMATCH',
@@ -30,8 +28,8 @@ export function assertCredentialOrigin({ baseUrl, token, tokenSource, credential
     return;
   }
 
-  if (trimmedToken.toLowerCase().startsWith('oc-sent-')) {
-    if (!OPENCLAW_SENTINEL_REGEX.test(trimmedToken)) {
+  if (looksLikeOpenClawSentinel(trimmedToken)) {
+    if (!isOpenClawSentinel(trimmedToken)) {
       throw new ServiceClientError('Environment credential looks like an OpenClaw secret sentinel in an unsupported format.', {
         code: 'CREDENTIAL_ORIGIN_INVALID',
         httpStatus: 401,

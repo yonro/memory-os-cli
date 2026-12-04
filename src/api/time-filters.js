@@ -1,5 +1,14 @@
 import { hasFlag, optionValue } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
+import {
+  ALLOWED_TEMPORAL_AXIS_MODES,
+  ALLOWED_QUERY_MODES,
+  parseRFC3339Instant as parseSharedRFC3339Instant,
+  compareRFC3339Instants,
+  validateTimeFilterFields
+} from '../shared/time-filters.js';
+
+export { ALLOWED_TEMPORAL_AXIS_MODES, ALLOWED_QUERY_MODES, compareRFC3339Instants };
 
 export const TIME_FILTER_KNOWN_OPTIONS = Object.freeze([
   '--since',
@@ -68,17 +77,6 @@ export const TIME_FILTER_CONFLICT_PAIRS = Object.freeze([
   ['--query_mode', 'query-mode']
 ]);
 
-export const ALLOWED_TEMPORAL_AXIS_MODES = Object.freeze(new Set([
-  'created_at',
-  'updated_at',
-  'split_filter_created_order_updated'
-]));
-
-export const ALLOWED_QUERY_MODES = Object.freeze(new Set([
-  'topic',
-  'activity_log'
-]));
-
 export const CONTEXT_RECALL_TIME_FILTER_CONFLICT_PAIRS = Object.freeze([
   ...TIME_FILTER_CONFLICT_PAIRS,
   ['--hypothetical-answer', 'hypothetical_answer'],
@@ -88,38 +86,7 @@ export const CONTEXT_RECALL_TIME_FILTER_CONFLICT_PAIRS = Object.freeze([
 ]);
 
 export function parseRFC3339Instant(value, name) {
-  const message = `${name} must be an RFC 3339 timestamp with a timezone offset, such as 2026-09-01T00:00:00+09:00.`;
-  if (typeof value !== 'string' && typeof value !== 'number') throw new UsageError(message);
-  const text = String(value).trim();
-  const match = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d+)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(text);
-  if (!match) throw new UsageError(message);
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  if (day > daysInMonth[month - 1]) throw new UsageError(message);
-
-  const normalized = text.replace(/t/i, 'T').replace(/z$/i, 'Z');
-  const wholeSecondTimestamp = normalized.replace(/\.\d+(?=(?:Z|[+-]\d{2}:\d{2})$)/, '');
-  const epochMilliseconds = Date.parse(wholeSecondTimestamp);
-  if (!Number.isFinite(epochMilliseconds) || epochMilliseconds % 1000 !== 0) throw new UsageError(message);
-
-  return {
-    seconds: BigInt(Math.floor(epochMilliseconds / 1000)),
-    fraction: (match[7] || '').slice(1).replace(/0+$/, ''),
-    raw: text
-  };
-}
-
-export function compareRFC3339Instants(left, right) {
-  if (left.seconds !== right.seconds) return left.seconds < right.seconds ? -1 : 1;
-  const scale = Math.max(left.fraction.length, right.fraction.length);
-  const leftFraction = BigInt((left.fraction || '0').padEnd(scale, '0') || '0');
-  const rightFraction = BigInt((right.fraction || '0').padEnd(scale, '0') || '0');
-  if (leftFraction === rightFraction) return 0;
-  return leftFraction < rightFraction ? -1 : 1;
+  return parseSharedRFC3339Instant(value, name, UsageError, { allowTrim: true });
 }
 
 export function extractTimeFilterValues(args, input, options = {}) {
@@ -186,65 +153,11 @@ export function extractTimeFilterValues(args, input, options = {}) {
   };
 }
 
-export function validateTimeFilters({ since, until, timeOrder, ownerTimezone, referenceTime, hypotheticalAnswer, temporalAxisMode, queryMode }, options = {}) {
-  if (timeOrder !== undefined && timeOrder !== null) {
-    if (typeof timeOrder !== 'string' || !['desc', 'asc'].includes(timeOrder)) {
-      throw new UsageError('--time_order must be desc or asc.');
-    }
-  }
-
-  if (temporalAxisMode !== undefined && temporalAxisMode !== null) {
-    if (typeof temporalAxisMode !== 'string' || !ALLOWED_TEMPORAL_AXIS_MODES.has(String(temporalAxisMode).trim())) {
-      throw new UsageError('--temporal_axis_mode must be created_at, updated_at, or split_filter_created_order_updated.');
-    }
-  }
-
-  if (queryMode !== undefined && queryMode !== null) {
-    if (typeof queryMode !== 'string' || !ALLOWED_QUERY_MODES.has(String(queryMode).trim())) {
-      throw new UsageError('--query_mode must be topic or activity_log.');
-    }
-  }
-
-  const effectiveQueryMode = queryMode !== null && queryMode !== undefined ? String(queryMode).trim() : undefined;
-  if (effectiveQueryMode === 'activity_log') {
-    const hasSince = since !== undefined && since !== null && String(since).trim() !== '';
-    const hasUntil = until !== undefined && until !== null && String(until).trim() !== '';
-    if (!hasSince || !hasUntil) {
-      throw new UsageError('--query_mode activity_log requires both --since and --until.');
-    }
-  }
-
-  let parsedSince;
-  if (since !== undefined && since !== null) {
-    parsedSince = parseRFC3339Instant(since, '--since');
-  }
-
-  let parsedUntil;
-  if (until !== undefined && until !== null) {
-    parsedUntil = parseRFC3339Instant(until, '--until');
-  }
-
-  if (parsedSince && parsedUntil && compareRFC3339Instants(parsedUntil, parsedSince) <= 0) {
-    throw new UsageError('--until must be later than --since.');
-  }
-
-  if (referenceTime !== undefined && referenceTime !== null) {
-    if (typeof referenceTime !== 'string' || !referenceTime.trim()) {
-      throw new UsageError('--reference-time cannot be empty.');
-    }
-  }
-
-  if (ownerTimezone !== undefined && ownerTimezone !== null) {
-    if (typeof ownerTimezone !== 'string' || !ownerTimezone.trim()) {
-      throw new UsageError('--owner-timezone cannot be empty.');
-    }
-  }
-
-  if (options.allowHypotheticalAnswer) {
-    if (hypotheticalAnswer !== undefined && hypotheticalAnswer !== null) {
-      if (typeof hypotheticalAnswer !== 'string' || !hypotheticalAnswer.trim()) {
-        throw new UsageError('--hypothetical-answer cannot be empty.');
-      }
-    }
-  }
+export function validateTimeFilters(fields, options = {}) {
+  validateTimeFilterFields(fields, {
+    ...options,
+    ErrorCtor: UsageError,
+    strictStrings: true,
+    allowTrim: true
+  });
 }

@@ -5,6 +5,9 @@ import { randomUUID } from 'node:crypto';
 import {
   credentialsPath,
   registrationPath,
+  getCredentialsPath,
+  getRegistrationPath,
+  resolveSkillHome,
   PLAINTEXT_STORAGE,
   EXIT_CODE,
   exitCodeForHttpStatus,
@@ -36,6 +39,7 @@ import {
 import {
   isOpenClawSentinel,
   looksLikeOpenClawSentinel,
+  registerBoundTokenOrigin,
 } from './openclaw-egress.mjs';
 
 import {
@@ -84,16 +88,62 @@ export async function getStoredCredential() {
       console.error(`⚠️ Meta Muse vault error: ${describeError(err)}`);
     }
   }
+  const activeCredPath = getCredentialsPath();
   try {
-    const data = await fs.readFile(credentialsPath, 'utf8');
+    const data = await fs.readFile(activeCredPath, 'utf8');
     const parsed = JSON.parse(data);
     if (!parsed.token) return null;
-    if (parsed.storage !== PLAINTEXT_STORAGE || parsed.plaintext_storage_consent !== true) {
-      console.error(`⚠️ Legacy plaintext XMemo credential detected at ${credentialsPath}. Rotate it with XMEMO_KEY, or explicitly recreate it with --allow-plaintext.`);
+    if (parsed.storage !== PLAINTEXT_STORAGE && parsed.storage_type !== PLAINTEXT_STORAGE || parsed.plaintext_storage_consent !== true) {
+      console.error(`⚠️ Legacy plaintext XMemo credential detected at ${activeCredPath}. Rotate it with XMEMO_KEY, or explicitly recreate it with --allow-plaintext.`);
+    }
+    if (typeof parsed.origin === 'string' && parsed.origin) {
+      registerBoundTokenOrigin(parsed.token, parsed.origin);
     }
     return parsed;
   } catch {
+    // Fall back to @xmemo/client CLI credentials.json if explicitly consented
+    try {
+      const env = process.env;
+      const cliConfigRoot = env.XMEMO_CONFIG_HOME
+        || env.MEMORY_OS_CONFIG_HOME
+        || (process.platform === 'win32' && env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'XMemo', 'CLI') : null)
+        || (env.XDG_CONFIG_HOME ? path.join(env.XDG_CONFIG_HOME, 'xmemo') : path.join(resolveSkillHome(env), '.config', 'xmemo'));
+      const cliCredPath = path.join(cliConfigRoot, 'credentials.json');
+      const cliData = JSON.parse(await fs.readFile(cliCredPath, 'utf8'));
+      if (typeof cliData?.token === 'string' && cliData.token.trim() && cliData.plaintextStorageConsent === true) {
+        const rawOrigin = cliData.metadata?.baseUrl || cliData.metadata?.origin;
+        const boundOrigin = rawOrigin ? new URL(rawOrigin).origin : undefined;
+        if (boundOrigin) registerBoundTokenOrigin(cliData.token.trim(), boundOrigin);
+        return {
+          token: cliData.token.trim(),
+          credential_type: 'formal',
+          storage: PLAINTEXT_STORAGE,
+          plaintext_storage_consent: true,
+          ...(boundOrigin ? { origin: boundOrigin } : {}),
+        };
+      }
+    } catch {}
     return null;
+  }
+}
+
+async function writeSecureStateFile(targetPath, content) {
+  const dir = path.dirname(targetPath);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  await bestEffortChmod(dir, 0o700);
+  const existingLstat = await fs.lstat(targetPath).catch(() => null);
+  if (existingLstat?.isSymbolicLink()) {
+    throw new Error(`Refusing to write through symbolic link: ${targetPath}`);
+  }
+  const tmpPath = path.join(dir, `.${path.basename(targetPath)}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`);
+  try {
+    await fs.writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    await bestEffortChmod(tmpPath, 0o600);
+    await fs.rename(tmpPath, targetPath);
+    await bestEffortChmod(targetPath, 0o600);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
   }
 }
 
@@ -131,9 +181,7 @@ export async function saveToken(token, details = {}, { allowPlaintext = false, w
     throw new Error(`Refusing unencrypted credential storage without --allow-plaintext. Prefer XMEMO_KEY.`);
   }
   if (warn) warnPlaintextStorage();
-  const credentialDir = path.dirname(credentialsPath);
-  await fs.mkdir(credentialDir, { recursive: true, mode: 0o700 });
-  await bestEffortChmod(credentialDir, 0o700);
+  const activeCredPath = getCredentialsPath();
   const {
     token: _discardToken,
     created_at: _discardCreatedAt,
@@ -143,6 +191,9 @@ export async function saveToken(token, details = {}, { allowPlaintext = false, w
     claim_code: _discardClaimCode,
     ...safeDetails
   } = details;
+  if (typeof safeDetails.origin === 'string' && safeDetails.origin) {
+    registerBoundTokenOrigin(token, safeDetails.origin);
+  }
   const data = JSON.stringify({
     token,
     created_at: new Date().toISOString(),
@@ -152,13 +203,13 @@ export async function saveToken(token, details = {}, { allowPlaintext = false, w
     plaintext_storage_consent: true,
     plaintext_storage_consent_at: new Date().toISOString(),
   }, null, 2);
-  await fs.writeFile(credentialsPath, `${data}\n`, { encoding: 'utf8', mode: 0o600 });
-  await bestEffortChmod(credentialsPath, 0o600);
+  await writeSecureStateFile(activeCredPath, `${data}\n`);
 }
 
 export async function getInstallationFingerprint() {
+  const activeRegPath = getRegistrationPath();
   try {
-    const data = JSON.parse(await fs.readFile(registrationPath, 'utf8'));
+    const data = JSON.parse(await fs.readFile(activeRegPath, 'utf8'));
     if (typeof data.installation_fingerprint === 'string' && data.installation_fingerprint) {
       return data.installation_fingerprint;
     }
@@ -167,11 +218,7 @@ export async function getInstallationFingerprint() {
   }
 
   const installation_fingerprint = randomUUID();
-  const registrationDir = path.dirname(registrationPath);
-  await fs.mkdir(registrationDir, { recursive: true, mode: 0o700 });
-  await bestEffortChmod(registrationDir, 0o700);
-  await fs.writeFile(registrationPath, `${JSON.stringify({ installation_fingerprint, created_at: new Date().toISOString() }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  await bestEffortChmod(registrationPath, 0o600);
+  await writeSecureStateFile(activeRegPath, `${JSON.stringify({ installation_fingerprint, created_at: new Date().toISOString() }, null, 2)}\n`);
   return installation_fingerprint;
 }
 

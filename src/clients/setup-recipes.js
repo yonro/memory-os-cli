@@ -12,6 +12,7 @@ import {
   PINNED_OPENCLAW_SKILL_VERSION
 } from '../core/pins.js';
 import {
+  atomicWriteFile,
   bestEffortChmod,
   readTextIfExists,
   runProcess
@@ -253,6 +254,9 @@ async function readHermesEnvToken(envPath) {
 }
 
 async function writeHermesEnvToken(envPath, token) {
+  if (/[\r\n\0]/.test(token)) {
+    throw new UsageError('Refusing to write token containing control or newline characters to Hermes .env.');
+  }
   const existing = await readTextIfExists(envPath);
   const lines = existing ? existing.split(/\r?\n/) : [];
   const output = [];
@@ -274,9 +278,8 @@ async function writeHermesEnvToken(envPath, token) {
 
   const text = `${output.join('\n').replace(/\n*$/, '')}\n`;
   await fs.mkdir(path.dirname(envPath), { recursive: true, mode: 0o700 });
-  await fs.writeFile(envPath, text, { mode: 0o600 });
+  await atomicWriteFile(envPath, text, { mode: 0o600 });
   await bestEffortChmod(path.dirname(envPath), 0o700);
-  await bestEffortChmod(envPath, 0o600);
 }
 
 async function resolveHermesCredential(io, hermesEnvPath) {

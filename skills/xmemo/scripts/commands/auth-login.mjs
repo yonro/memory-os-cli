@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 
 import {
-  credentialsPath, SCRIPT_COMMAND, EXIT_CODE,
+  getCredentialsPath, SCRIPT_COMMAND, EXIT_CODE,
   exitCodeForError, REST_ROUTES,
 } from '../lib/core.mjs';
 
@@ -73,8 +73,9 @@ export async function handleAuthLogin(ctx) {
             setTimeout(poll, Math.min(pollInterval, Math.max(1, loginDeadline - Date.now())));
           } else if (pollData.access_token && pollRes.statusCode >= 200 && pollRes.statusCode < 300) {
             try {
-              await saveToken(pollData.access_token, { credential_type: 'formal' }, { allowPlaintext: options.allowPlaintext, warn: true });
-              console.log(`✅ Authorization successful. Token stored in the explicitly approved user credential file: ${credentialsPath}\nToken value was not printed. Project files were not modified.`);
+              const targetCredPath = getCredentialsPath();
+              await saveToken(pollData.access_token, { credential_type: 'formal', origin: new URL(options.baseUrl).origin }, { allowPlaintext: options.allowPlaintext, warn: true });
+              console.log(`✅ Authorization successful. Token stored in the explicitly approved user credential file: ${targetCredPath}\nToken value was not printed. Project files were not modified.`);
               process.exit(EXIT_CODE.SUCCESS);
             } catch (err) {
               console.error('Failed to save credentials file:', describeError(err));
@@ -145,6 +146,7 @@ export async function handleAuthLogin(ctx) {
       await saveToken(data.temporary_token, {
         credential_type: 'temporary', agent_id: data.agent_id,
         bind_url: data.bind_url, registration_reason: reason,
+        origin: new URL(options.baseUrl).origin,
       }, { allowPlaintext: options.allowPlaintext, warn: true });
       if (options.json) {
         console.log(safeJson({ agent_id: data.agent_id, bind_url: data.bind_url, status: data.status, limits }));
@@ -203,7 +205,7 @@ export async function handleAuthLogin(ctx) {
     let localFileRemoved = false;
     if (credential.storage !== 'environment') {
       try {
-        await fs.unlink(credentialsPath);
+        await fs.unlink(getCredentialsPath());
         localFileRemoved = true;
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error;

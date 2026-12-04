@@ -1,4 +1,11 @@
+// Generated from src/shared/refusal-codes.js by scripts/sync-skill-shared.mjs — do not edit directly.
+
 export const CONSOLE_ACCOUNT_URL = 'https://xmemo.dev/me';
+
+export const SCHEMA_PREREQUISITE_CODES = new Set([
+  'byodb_schema_migration_required',
+  'inventory_byodb_receipt_schema_missing',
+]);
 
 export const COMMERCIAL_PLAN_ENTITLEMENT_CODES = new Set([
   'usage_feature_denied',
@@ -6,8 +13,7 @@ export const COMMERCIAL_PLAN_ENTITLEMENT_CODES = new Set([
   'inventory_subject_denied',
   'byodb_plan_required_for_write',
   'byodb_managed_service_stopped',
-  'byodb_schema_migration_required',
-  'inventory_byodb_receipt_schema_missing',
+  ...SCHEMA_PREREQUISITE_CODES,
   'inventory_binding_owner_change_denied',
   'dream_preview_entitlement_required',
   'dream_apply_entitlement_required',
@@ -74,6 +80,10 @@ const COMMERCIAL_REFUSAL_MESSAGES = Object.freeze({
   inventory_policy_projection_stale: 'Account policy projection is refreshing. Retry shortly.',
   inventory_destination_census_required: 'Destination inventory census is still warming up. Retry shortly.',
   inventory_byodb_receipt_root_missing: 'BYODB inventory receipt root is initializing. Retry shortly.',
+  usage_idempotency_conflict: 'Concurrent idempotent operation is still settling. Retry shortly.',
+  usage_policy_changed: 'Account usage policy changed during evaluation. Retry shortly.',
+  usage_attempt_fenced: 'Concurrent usage evaluation superseded this attempt. Retry shortly.',
+  dream_apply_capacity_unavailable: 'Dream apply worker capacity is temporarily unavailable. Retry shortly.',
   usage_capacity_exceeded: `Plan usage quota exhausted. Review usage or upgrade your plan at ${CONSOLE_ACCOUNT_URL}.`,
   dream_capacity_exhausted: `Dream quota exhausted for the current billing window. Review usage or upgrade your plan at ${CONSOLE_ACCOUNT_URL}.`,
   usage_rate_exceeded: 'Request rate limit temporarily exceeded.',

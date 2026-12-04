@@ -1,8 +1,9 @@
 import {
-  DEFAULT_BASE_URL, DEFAULT_TIMEOUT_MS, MAX_STATE_TTL_SECONDS,
+  DEFAULT_BASE_URL, DEFAULT_TIMEOUT_MS, MAX_STATE_TTL_SECONDS, MAX_MEMORY_CONTENT_BYTES,
   COMMAND_FLAGS, AUTH_FLAGS, parseStrictBoolean, parsePositiveInteger,
   parseIntegerInRange, parseJsonObject,
 } from './core.mjs';
+import { outputContentTooLarge } from './api.mjs';
 import { readStdin, readStdinContent, readBoundedFile } from './bounded-read.mjs';
 import { normalizeTimeFilterAliases, validateTimeFilters } from './time-filters.mjs';
 
@@ -251,9 +252,16 @@ export async function resolveCommandInputs(command, flags, options = {}) {
       delete flags.file;
     } else if (flags.content === '-') {
       flags.content = await readStdinContent(options);
+    } else if (flags.content !== undefined && Buffer.byteLength(String(flags.content), 'utf8') > MAX_MEMORY_CONTENT_BYTES) {
+      outputContentTooLarge(`Memory content exceeds maximum limit of ${MAX_MEMORY_CONTENT_BYTES} bytes.`, options);
+      return;
     }
     if (flags.content === undefined || !String(flags.content).trim()) {
       throw new Error('remember content must not be empty.');
+    }
+  } else if (command === 'update' && flags.content !== undefined) {
+    if (Buffer.byteLength(String(flags.content), 'utf8') > MAX_MEMORY_CONTENT_BYTES) {
+      outputContentTooLarge(`Memory content exceeds maximum limit of ${MAX_MEMORY_CONTENT_BYTES} bytes.`, options);
     }
   }
 }

@@ -1,6 +1,10 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { DEFAULT_BASE_URL, REST_ROUTES } from './core.mjs';
+import { isSurrogateToken } from './origin-guard.mjs';
+
+export { isSurrogateToken };
 
 export const VAULT_CREDENTIAL_NAME = 'custom.xmemo';
 export const VAULT_ENTRY_NAME = 'access_token';
@@ -23,10 +27,6 @@ export class VaultKeyError extends Error {
       this.code = 'authd_error';
     }
   }
-}
-
-export function isSurrogateToken(value) {
-  return typeof value === 'string' && value.startsWith('hsurr:');
 }
 
 export function validateSurrogate(token) {
@@ -59,10 +59,22 @@ export function assertSurrogateOrigin(authHeader, targetUrl) {
 
 export async function getVaultSurrogate(options = {}) {
   const socketPath = options.socketPath || process.env.JARVIS_AUTHD_SOCK || DEFAULT_AUTHD_SOCKET;
+  const isWinNamedPipe = typeof socketPath === 'string' && socketPath.startsWith('\\\\.\\pipe\\');
 
   try {
-    await fs.stat(socketPath);
+    if (isWinNamedPipe) {
+      await fs.stat(socketPath);
+    } else {
+      if (!path.isAbsolute(socketPath)) {
+        throw new VaultKeyError('Auth daemon socket path must be absolute', 'unavailable');
+      }
+      const st = await fs.lstat(socketPath);
+      if (st.isSymbolicLink() || !st.isSocket()) {
+        throw new VaultKeyError(`Auth daemon path is not a Unix domain socket: ${socketPath}`, 'unavailable');
+      }
+    }
   } catch (err) {
+    if (err instanceof VaultKeyError) throw err;
     throw new VaultKeyError(`Auth daemon socket unavailable at ${socketPath}`, 'unavailable');
   }
 

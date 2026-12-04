@@ -46,6 +46,7 @@ import {
   sanitizeTerminalText,
   describeError,
 } from './lib/api.mjs';
+import { flushJsonAndExit } from './lib/document-stub.mjs';
 
 import {
   getStoredCredential,
@@ -169,8 +170,13 @@ async function main() {
   }
 
   // 3. Credential requirement
+  const explicitJsonFlag = process.argv.includes('--json') || process.argv.includes('-j');
   if (!token) {
-    console.error(`Error: No XMemo credential found. Preferred: set XMEMO_KEY. For formal account login with explicit local storage consent, run "${SCRIPT_COMMAND} login --allow-plaintext". For a limited temporary sandbox only when permitted, run "${SCRIPT_COMMAND} register --reason unattended|declined --allow-plaintext".`);
+    const msg = `No XMemo credential found. Preferred: set XMEMO_KEY. For formal account login with explicit local storage consent, run "${SCRIPT_COMMAND} login --allow-plaintext". For a limited temporary sandbox only when permitted, run "${SCRIPT_COMMAND} register --reason unattended|declined --allow-plaintext".`;
+    console.error(`Error: ${msg}`);
+    if (explicitJsonFlag) {
+      return flushJsonAndExit({ ok: false, error: { code: 'missing_credentials', message: msg } }, EXIT_CODE.AUTH_ERROR);
+    }
     process.exit(EXIT_CODE.AUTH_ERROR);
   }
 
@@ -187,7 +193,11 @@ async function main() {
       }
       return;
     }
-    console.error(`Temporary access supports only remember, recall, and search in its isolated sandbox. Complete formal registration at ${sanitizeTerminalText(credential.bind_url || 'the bind URL shown at registration')} to use ${command}.`);
+    const msg = `Temporary access supports only remember, recall, and search in its isolated sandbox. Complete formal registration at ${sanitizeTerminalText(credential.bind_url || 'the bind URL shown at registration')} to use ${command}.`;
+    console.error(msg);
+    if (explicitJsonFlag) {
+      return flushJsonAndExit({ ok: false, error: { code: 'temporary_access_restricted', message: msg } }, EXIT_CODE.USER_ERROR);
+    }
     process.exit(EXIT_CODE.USER_ERROR);
   }
 

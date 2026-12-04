@@ -1,37 +1,36 @@
-import { DEFAULT_BASE_URL, EXIT_CODE } from './core.mjs';
+import { EXIT_CODE } from './core.mjs';
 import { isSurrogateToken, assertSurrogateOrigin } from './muse-vault.mjs';
+import {
+  ALLOWED_EGRESS_ORIGIN,
+  OPENCLAW_SENTINEL_REGEX,
+  isOpenClawSentinel,
+  looksLikeOpenClawSentinel,
+  isProxyEnvActive,
+  sanitizeSensitiveValue,
+} from './origin-guard.mjs';
 
-export const OPENCLAW_SENTINEL_REGEX = /^oc-sent-v2\.[A-Za-z0-9_-]+\.end$/;
-export const ALLOWED_EGRESS_ORIGIN = new URL(DEFAULT_BASE_URL).origin;
+export {
+  OPENCLAW_SENTINEL_REGEX,
+  ALLOWED_EGRESS_ORIGIN,
+  isOpenClawSentinel,
+  looksLikeOpenClawSentinel,
+  isProxyEnvActive,
+  sanitizeSensitiveValue,
+};
 
-export function isOpenClawSentinel(value) {
-  return typeof value === 'string' && OPENCLAW_SENTINEL_REGEX.test(value);
-}
+const boundTokenOrigins = new Map();
 
-export function looksLikeOpenClawSentinel(value) {
-  return typeof value === 'string' && value.trim().toLowerCase().startsWith('oc-sent-');
-}
-
-export function isProxyEnvActive(env = process.env) {
-  const proxy = env.HTTPS_PROXY || env.https_proxy;
-  const nodeProxy = env.NODE_USE_ENV_PROXY;
-  const isNodeProxyTruthy = Boolean(
-    nodeProxy && nodeProxy !== '0' && String(nodeProxy).toLowerCase() !== 'false'
-  );
-  return Boolean(proxy && isNodeProxyTruthy);
-}
-
-export function sanitizeSensitiveValue(value) {
-  if (typeof value !== 'string') return value;
-  if (value.startsWith('hsurr:') || looksLikeOpenClawSentinel(value)) return '[REDACTED]';
-  let sanitized = value;
-  if (sanitized.includes('hsurr:')) {
-    sanitized = sanitized.replace(/hsurr:[^\s"'>]+/g, '[REDACTED]');
+export function registerBoundTokenOrigin(token, origin) {
+  if (typeof token !== 'string' || !token) return;
+  if (typeof origin !== 'string' || !origin) {
+    boundTokenOrigins.delete(token);
+    return;
   }
-  if (/oc-sent-[A-Za-z0-9._-]+/i.test(sanitized)) {
-    sanitized = sanitized.replace(/oc-sent-[A-Za-z0-9._-]+/gi, '[REDACTED]');
+  if (boundTokenOrigins.size >= 16) {
+    const oldestKey = boundTokenOrigins.keys().next().value;
+    boundTokenOrigins.delete(oldestKey);
   }
-  return sanitized;
+  boundTokenOrigins.set(token, origin);
 }
 
 export function assertOpenClawEgress(token, targetUrl, env = process.env) {
@@ -77,8 +76,22 @@ export function assertEgressSecurity(authHeader, targetUrl, env = process.env) {
 
 export function configureEgressRequest(reqOptions, authHeader, targetUrl, env = process.env) {
   assertEgressSecurity(authHeader, targetUrl, env);
-  if (authHeader && targetUrl.origin !== ALLOWED_EGRESS_ORIGIN
-      && targetUrl.origin !== env.XMEMO_TRUSTED_ORIGIN) {
+  if (!authHeader) return;
+
+  const match = typeof authHeader === 'string' ? authHeader.match(/^Bearer\s+(\S+)$/i) : null;
+  const token = match ? match[1] : null;
+  const boundOrigin = token ? boundTokenOrigins.get(token) : null;
+  if (boundOrigin && targetUrl.origin !== boundOrigin && targetUrl.origin !== env.XMEMO_TRUSTED_ORIGIN) {
+    const error = new Error(
+      `Credential request blocked for ${targetUrl.origin}: stored credential is bound to ${boundOrigin}.`
+    );
+    error.exitCode = EXIT_CODE.USER_ERROR;
+    throw error;
+  }
+
+  if (targetUrl.origin !== ALLOWED_EGRESS_ORIGIN
+      && targetUrl.origin !== env.XMEMO_TRUSTED_ORIGIN
+      && targetUrl.origin !== boundOrigin) {
     const error = new Error(
       `Credential request blocked for ${targetUrl.origin}. Use https://xmemo.dev or have the operator configure XMEMO_TRUSTED_ORIGIN for this exact origin.`
     );

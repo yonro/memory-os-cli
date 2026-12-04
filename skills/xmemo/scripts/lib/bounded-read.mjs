@@ -120,11 +120,11 @@ export function readStdinContent(options = {}) {
 export async function readBoundedFile(filePath, options = {}) {
   let stats;
   try {
-    stats = await fs.stat(filePath);
+    stats = await fs.lstat(filePath);
   } catch (err) {
     throw new Error(`Failed to read file '${filePath}': ${err.message}`);
   }
-  if (!stats.isFile()) {
+  if (stats.isSymbolicLink() || !stats.isFile()) {
     throw new Error(`Failed to read file '${filePath}': --file must be a regular file.`);
   }
   if (stats.size > MAX_MEMORY_CONTENT_BYTES) {
@@ -141,6 +141,10 @@ export async function readBoundedFile(filePath, options = {}) {
   let totalBytes = 0;
   const chunkBuf = Buffer.alloc(65536);
   try {
+    const openedStats = await handle.stat();
+    if (!openedStats.isFile() || (stats.ino && openedStats.ino && stats.ino !== openedStats.ino)) {
+      throw new Error('file changed after validation; retry with a stable regular file.');
+    }
     while (true) {
       const toRead = Math.min(65536, (MAX_MEMORY_CONTENT_BYTES + 1) - totalBytes);
       const { bytesRead } = await handle.read(chunkBuf, 0, toRead, null);
@@ -158,5 +162,11 @@ export async function readBoundedFile(filePath, options = {}) {
     outputContentTooLarge(`File '${filePath}' exceeds maximum limit of ${MAX_MEMORY_CONTENT_BYTES} bytes.`, options);
     return null;
   }
-  return Buffer.concat(chunks).toString('utf8');
+  const rawBytes = Buffer.concat(chunks);
+  const bomOffset = rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf ? 3 : 0;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(rawBytes.subarray(bomOffset));
+  } catch {
+    throw new Error(`Failed to read file '${filePath}': --file must contain valid UTF-8 text.`);
+  }
 }

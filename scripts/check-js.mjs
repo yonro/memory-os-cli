@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { syncSkillSharedModules } from './sync-skill-shared.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -753,6 +754,12 @@ export async function runSyntaxChecks(files, concurrency = SYNTAX_CONCURRENCY) {
 }
 
 async function main() {
+  const sharedSync = await syncSkillSharedModules({ check: true, rootDir: REPO_ROOT });
+  if (!sharedSync.ok) {
+    console.error(`Shared skill modules are out of sync with src/shared/: ${sharedSync.drifted.join(', ')}. Run \`node scripts/sync-skill-shared.mjs\`.`);
+    process.exit(1);
+  }
+
   const discovered = [];
   for (const root of CHECK_ROOTS) {
     await collectJavaScriptFiles(path.join(REPO_ROOT, root), discovered);
