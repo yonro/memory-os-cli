@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import fs from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -32,19 +33,27 @@ export async function readSkillVersion(source) {
 }
 
 function resolveRealPath(p) {
-  try {
-    return realpathSync(p);
-  } catch {
-    const parent = path.dirname(p);
+  let current = path.resolve(p);
+  const tail = [];
+  while (true) {
     try {
-      return path.join(realpathSync(parent), path.basename(p));
+      return path.join(realpathSync(current), ...tail.reverse());
     } catch {
-      return path.resolve(p);
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(p);
+      }
+      tail.push(path.basename(current));
+      current = parent;
     }
   }
 }
 
-export function assertSafeTarget(packageRoot, source, target) {
+function normalizeCompare(p) {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+export function assertSafeTarget(packageRoot, source, target, { cwd = process.cwd(), env = process.env } = {}) {
   if (target === path.parse(target).root) {
     throw new Error('Refusing to install a Skill into a filesystem root.');
   }
@@ -52,19 +61,59 @@ export function assertSafeTarget(packageRoot, source, target) {
   const realSource = resolveRealPath(source);
   const realTarget = resolveRealPath(target);
 
-  const relPkg = path.relative(realPkg, realTarget);
+  const relPkg = path.relative(normalizeCompare(realPkg), normalizeCompare(realTarget));
   if (!relPkg || (!relPkg.startsWith('..') && !path.isAbsolute(relPkg))) {
     throw new Error('Skill destination cannot be the package root or a directory inside it.');
   }
-  const relSource = path.relative(realSource, realTarget);
+  const relSource = path.relative(normalizeCompare(realSource), normalizeCompare(realTarget));
   if (!relSource || (!relSource.startsWith('..') && !path.isAbsolute(relSource))) {
     throw new Error('Skill destination cannot be the skill source or a directory inside it.');
+  }
+
+  const home = process.platform === 'win32'
+    ? (env?.USERPROFILE || env?.HOME || os.homedir())
+    : (env?.HOME || env?.USERPROFILE || os.homedir());
+  if (home) {
+    const realHome = resolveRealPath(home);
+    if (normalizeCompare(realTarget) === normalizeCompare(realHome)) {
+      throw new Error(`Refusing to install Skill directly into the user home directory: ${target}`);
+    }
+  }
+
+  if (cwd) {
+    const realCwd = resolveRealPath(cwd);
+    const relCwd = path.relative(normalizeCompare(realTarget), normalizeCompare(realCwd));
+    if (relCwd === '' || (!relCwd.startsWith('..') && !path.isAbsolute(relCwd))) {
+      throw new Error(`Refusing to install Skill into the current working directory or its ancestor: ${target}`);
+    }
+  }
+
+  if (existsSync(path.join(realTarget, '.git'))) {
+    throw new Error(`Refusing to overwrite a Git repository root: ${target}`);
+  }
+}
+
+export async function assertReplaceableExistingTarget(target) {
+  const lstat = await fs.lstat(target).catch(() => null);
+  if (!lstat) return;
+  if (lstat.isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symbolic link destination: ${target}`);
+  }
+  if (lstat.isDirectory()) {
+    const entries = await fs.readdir(target);
+    if (entries.length > 0) {
+      const hasSkillMd = existsSync(path.join(target, 'SKILL.md'));
+      const hasSkillScript = existsSync(path.join(target, 'scripts', 'xmemo-skill.mjs'));
+      if (!hasSkillMd && !hasSkillScript) {
+        throw new Error(`Refusing to overwrite non-empty directory "${target}" with --force because it does not appear to be an XMemo Skill directory.`);
+      }
+    }
   }
 }
 
 export async function pathExists(target) {
   try {
-    await fs.access(target);
+    await fs.lstat(target);
     return true;
   } catch (error) {
     if (error?.code === 'ENOENT') return false;
@@ -82,7 +131,7 @@ export async function atomicInstall(source, target, replace, { rename = fs.renam
 
   await fs.mkdir(parent, { recursive: true });
   try {
-    await fs.cp(source, staging, { recursive: true, errorOnExist: true, force: false });
+    await fs.cp(source, staging, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: false });
     if (replace) {
       await rename(target, backup);
       movedExisting = true;
@@ -112,16 +161,24 @@ export function parseInstallOptions(args) {
 
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i];
+    if (token === '--') {
+      if (i + 1 < args.length) {
+        throw new Error(`Unexpected positional argument: ${args[i + 1]}`);
+      }
+      break;
+    }
     if (token === '--help' || token === '-h') {
       return { help: true };
     }
-    if (token === '--target') {
-      if (seen.has(token)) throw new Error('Duplicate option: --target.');
-      const val = args[i + 1];
-      if (!val || val.startsWith('-')) throw new Error('Option --target requires a value.');
+    if (token === '--target' || token.startsWith('--target=')) {
+      if (seen.has('--target')) throw new Error('Duplicate option: --target.');
+      const val = token.startsWith('--target=') ? token.slice('--target='.length) : args[i + 1];
+      if (!val || (!token.startsWith('--target=') && val.startsWith('-'))) {
+        throw new Error('Option --target requires a value.');
+      }
       target = val;
-      seen.add(token);
-      i += 1;
+      seen.add('--target');
+      if (!token.startsWith('--target=')) i += 1;
       continue;
     }
     if (!flags.has(token)) {
@@ -195,11 +252,14 @@ export async function runCli(argv = process.argv.slice(2), { cwd = process.cwd()
   const targetDir = options.target ?? env.XMEMO_SKILL_DIR ?? DEFAULT_INSTALL_DIR;
   const target = path.resolve(cwd, targetDir);
 
-  assertSafeTarget(packageRoot, source, target);
+  assertSafeTarget(packageRoot, source, target, { cwd, env });
 
   const exists = await pathExists(target);
   if (exists && !options.force) {
     throw new Error(`Skill destination already exists: ${target}. Use --force to replace it.`);
+  }
+  if (exists && options.force) {
+    await assertReplaceableExistingTarget(target);
   }
 
   const report = {

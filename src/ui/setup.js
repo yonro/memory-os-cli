@@ -23,7 +23,7 @@ export function supportedSetupClientIds(_mcpClients) {
 
 export function positionalClientArg(args, mcpClients) {
   const candidate = args[0];
-  if (!candidate || candidate.startsWith('--')) {
+  if (!candidate || candidate.startsWith('-')) {
     return null;
   }
 
@@ -292,7 +292,7 @@ export function writeSetupSummary(plan, io) {
           }
         }
         writeLine(io.stdout, '');
-        writeLine(io.stdout, `  Profile preview: ${COMMAND_NAME} profile install ${profile.client} --target ${profile.targetPath}`);
+        writeLine(io.stdout, `  Profile preview: ${COMMAND_NAME} profile install ${profile.client} --target ${profile.targetPath} --dry-run`);
       }
     }
     if (plan.selectedClient.written) {

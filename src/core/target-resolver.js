@@ -1,4 +1,4 @@
-import { hasFlag, optionValue } from './args.js';
+import { hasFlag, optionsBeforeTerminator, optionValue } from './args.js';
 import { UsageError } from './errors.js';
 import { readLineFromStdin, writeLine } from './io.js';
 import {
@@ -93,15 +93,16 @@ export async function resolveTargetClients(resource, args, io, options = {}) {
 
   // Extract explicit client arguments
   const explicitRaw = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+  const searchArgs = optionsBeforeTerminator(args);
+  for (let i = 0; i < searchArgs.length; i++) {
+    const arg = searchArgs[i];
     if (arg === '--client') {
-      if (args[i + 1] && !args[i + 1].startsWith('-')) {
-        explicitRaw.push(args[i + 1]);
-        i++;
-      }
+      const val = optionValue(searchArgs.slice(i), '--client');
+      explicitRaw.push(val);
+      i++;
     } else if (arg.startsWith('--client=')) {
-      explicitRaw.push(arg.slice('--client='.length));
+      const val = optionValue([arg], '--client');
+      explicitRaw.push(val);
     }
   }
 

@@ -15,12 +15,14 @@ import {
 } from '../mcp/clients/scan.js';
 import {
   buildSetupPlan,
-  ensureDiscoveryService
+  ensureDiscoveryService,
+  validateDiscoveryUrl
 } from '../network/discovery.js';
+import { assertServiceOrigin } from '../api/client.js';
 import { UsageError } from '../core/errors.js';
-import { endpointUrl, fetchJson, normalizeBaseUrl } from '../network/http.js';
+import { endpointUrl, fetchJson } from '../network/http.js';
 import { readLineFromStdin, writeLine } from '../core/io.js';
-import { isDeepEqual, readTextIfExists } from '../core/runtime.js';
+import { isDeepEqual, parseJsonConfig, readTextIfExists } from '../core/runtime.js';
 import {
   MCP_CLIENTS,
   supportedMcpClients
@@ -62,7 +64,7 @@ export async function setupCommand(args, io) {
 
   const positionalClientId = positionalClientArg(args, MCP_CLIENTS);
   const optionArgs = positionalClientId ? args.slice(1) : args;
-  const baseUrl = normalizeBaseUrl(baseUrlOption(optionArgs, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(optionArgs, io.env));
   const outputJson = hasFlag(optionArgs, '--json');
   const shortClientSetup = Boolean(positionalClientId);
   const setupAll = hasFlag(optionArgs, '--all');
@@ -94,7 +96,8 @@ export async function setupCommand(args, io) {
   }
   const dryRun = hasFlag(optionArgs, '--dry-run') || hasFlag(optionArgs, '--preview');
   const force = hasFlag(optionArgs, '--force');
-  const writeConfig = !dryRun && (hasFlag(optionArgs, '--write') || hasFlag(optionArgs, '--yes') || shortClientSetup || (setupAll && (hasFlag(optionArgs, '--write') || hasFlag(optionArgs, '--yes'))));
+  const hasYes = hasFlag(optionArgs, '--yes') || hasFlag(optionArgs, '-y');
+  const writeConfig = !dryRun && (hasFlag(optionArgs, '--write') || hasYes || shortClientSetup || (setupAll && (hasFlag(optionArgs, '--write') || hasYes)));
   const timeoutMs = parsePositiveInteger(optionValue(optionArgs, '--timeout-ms') ?? '5000', '--timeout-ms');
 
   if (writeConfig && !clientId && !setupAll) {
@@ -105,9 +108,11 @@ export async function setupCommand(args, io) {
   const discovery = await fetchJson(discoveryUrl, timeoutMs, io);
   ensureDiscoveryService(discovery, discoveryUrl);
 
-  const statusUrl = stringValue(discovery, ['urls', 'onboarding_status'])
-    ?? stringValue(discovery, ['onboarding_status_url'])
-    ?? endpointUrl(baseUrl, '/v1/onboarding/status');
+  const rawStatusUrl = stringValue(discovery, ['urls', 'onboarding_status'])
+    ?? stringValue(discovery, ['onboarding_status_url']);
+  const statusUrl = rawStatusUrl
+    ? validateDiscoveryUrl(rawStatusUrl, baseUrl, 'Discovery onboarding_status URL')
+    : endpointUrl(baseUrl, '/v1/onboarding/status');
   const status = await fetchJson(statusUrl, timeoutMs, io);
   const setupPlan = buildSetupPlan({
     baseUrl,
@@ -142,7 +147,7 @@ export async function setupCommand(args, io) {
           await client.writeConfig(clientPlan.configPath, setupPlan.mcpUrl, identity, { force });
           clientPlan.written = true;
           if (profileClientConfig(scanId)) {
-            const installProfile = hasFlag(optionArgs, '--yes') || hasFlag(optionArgs, '--profile');
+            const installProfile = hasYes || hasFlag(optionArgs, '--profile');
             if (installProfile) {
               const profileTarget = defaultProfileTarget(scanId, io.env, { cwd: io.cwd });
               const profileResult = await profileInstallResult(scanId, profileTarget, {
@@ -196,7 +201,7 @@ export async function setupCommand(args, io) {
         if (client.mcp?.configKind === 'local-proxy') {
           const expectedUrl = setupPlan.selectedClient.proxyUrl ?? setupPlan.selectedClient.mcpUrl;
           try {
-            const parsed = JSON.parse(existingConfig);
+            const parsed = parseJsonConfig(existingConfig, configPath, { allowJsonc: true });
             if (parsed.mcpServers?.[MCP_SERVER_NAME]?.type === 'http' && parsed.mcpServers?.[MCP_SERVER_NAME]?.url === expectedUrl) {
               mcpStatus = 'unchanged';
             } else {
@@ -216,7 +221,7 @@ export async function setupCommand(args, io) {
           }
         } else {
           try {
-            const parsed = JSON.parse(existingConfig);
+            const parsed = parseJsonConfig(existingConfig, configPath, { allowJsonc: true });
             const section = client.mcp?.section ?? 'mcpServers';
             const servers = parsed[section] || {};
             const targetSnippet = client.mcp?.buildSnippet ? client.mcp.buildSnippet(setupPlan.mcpUrl, identity, { auth }) : null;
@@ -373,7 +378,7 @@ export async function setupCommand(args, io) {
       }
 
       if (hasProfileConfig && installProfileRequested) {
-        const installProfile = hasFlag(optionArgs, '--yes') || hasFlag(optionArgs, '--profile') || !outputJson;
+        const installProfile = hasYes || hasFlag(optionArgs, '--profile') || !outputJson;
         const profileResult = await profileInstallResult(clientId, profileTarget, {
           write: installProfile,
           io,

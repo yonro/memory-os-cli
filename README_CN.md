@@ -60,7 +60,7 @@ MCP 是 XMemo 的一种接入界面，而非产品的边界。XMemo 在多种工
 | **主命令** | `xmemo`（别名：`client`） |
 | **本地 MCP 命令** | `xmemo-mcp` |
 | **托管版 MCP** | `https://xmemo.dev/mcp` |
-| **运行环境** | Node.js 20 或更高版本 |
+| **运行环境** | Node.js 22.22.0 或更高版本 |
 | **开源协议** | MIT |
 
 ## 为什么选择 XMemo CLI
@@ -216,7 +216,7 @@ OAuth 原生配置结构示例：
 
 ### 本地 stdio MCP
 
-`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 20 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
+`xmemo-mcp` 是本地 CLI/无头客户端在无法使用浏览器 OAuth 时可选的 stdio 入口。即使未输入 Token，安全的轻量探测也会公开 31 个工具、3 个提示词（prompts）与 2 个文档资源（resources）。实际工具执行可读取环境变量 `XMEMO_KEY`，或使用由 `xmemo login` 写入并获用户明确同意的本地凭据。
 
 全局安装后直接调用：
 
@@ -276,7 +276,7 @@ CLI 支持将经过官方完整性校验的 XMemo Skill 安装至各智能体专
 - 支持安装至客户端技能目录：
   - **Claude Code**: `~/.claude/skills/xmemo-memory` (全局) 或 `.claude/skills/xmemo-memory` (传入 `--project` 时基于项目目录)
   - **Codex**: `~/.codex/skills/xmemo-memory`
-  - **OpenClaw**: `~/.openclaw/skills/xmemo-memory`
+  - **OpenClaw**: `~/.openclaw/skills/xmemo`
   - 其余 21 款客户端在官方文档明确前均设为 `null`
 - 默认安装 npm 上锁定的 `@xmemo/skill@1.1.54` 版本，并在解压前严格校验 tarball 完整性哈希（sha512 SRI）。
 - 可通过 `--version <semver>` 指定特定版本，或显式传入 `--version latest` 获取最新版本。
@@ -380,7 +380,7 @@ CLI 随 `@xmemo/client` 内置了经过官方验证的静态插件索引，每�
 | --- | --- | --- | --- | --- |
 | `openclaw` | OpenClaw | `native-cli` | Stable | `openclaw plugins install clawhub:@xmemo/openclaw-memory@1.0.18` (已安装时自动引导 update 更新) |
 | `hermes` | Hermes Agent | `native-cli` | Stable | `hermes plugins install xmemo` (兜底: `python -m pip install hermes-xmemo==1.1.3`) |
-| `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone 校验 commit `5d0d280` (默认安装至 `~/.xmemo/plugins/claude-code`) |
+| `claude-code` | Claude Code | `git-dir` | Preview | Pinned Git clone 校验 commit `9f87488` (默认安装至 `~/.xmemo/plugins/claude-code`) |
 | `cursor` | Cursor | `marketplace` | Preview | Cursor 插件市场安装 |
 | `gemini-cli` | Gemini CLI | `native-cli` | Preview | `gemini extensions install https://github.com/yonro/xmemo-gemini-cli --ref 39e25b185b5157490d1683e4ca8c5c5fb1312a88` |
 | `kiro` | Kiro | `manual` | Preview | Steering 规则与 Power 配置 |
@@ -551,7 +551,7 @@ xmemo skill install [--client <id>|--all] [--project] [--dir <path>] [--dry-run]
 xmemo skill status [--client <id>|--all] [--json]
 
 # 安全移除已安装的 Skill 目录（拒绝移除无关外部目录）
-xmemo skill remove --client <id> [--project] [--yes] [--json]
+xmemo skill remove --client <id> [--project] [--dry-run] [--yes] [--json]
 
 # 覆盖更新 Skill（自动在 ~/.xmemo/backups/skills/<client>/ 创建备份）
 xmemo skill update [--client <id>|--all] [--yes] [--json]
@@ -566,6 +566,7 @@ xmemo skill update [--client <id>|--all] [--yes] [--json]
 xmemo plugin list [--all] [--json]
 xmemo plugin info <id> [--json]
 xmemo plugin install <id> [--dry-run] [--yes] [--open] [--dir <path>] [--json]
+xmemo plugin remove <id> [--dry-run] [--yes] [--dir <path>] [--json]
 xmemo plugin status [<id>] [--all] [--json]
 ```
 
@@ -625,7 +626,7 @@ xmemo login --scopes memory:read,memory:write,memory:restore,knowledge:read,know
 
 ```bash
 xmemo account login [--base-url <url>] [--allow-plaintext] [--json]
-xmemo account logout [--yes] [--json]
+xmemo account logout [--dry-run] [--yes] [--json]
 xmemo account status [--verify] [--base-url <url>] [--json]
 xmemo account token status [--verify] [--json]
 xmemo account token add --from-stdin --allow-plaintext [--json]
@@ -781,6 +782,9 @@ LICENSE
 
 ```text
 .github/
+scripts/
+skills/
+packages/
 docs/analysis/
 docs/architecture/
 docs/design/
@@ -832,7 +836,7 @@ node bin/mcp-stdio.js
 正式版本均由 GitHub Actions 在打上 tag 的特定提交上直接构建发布，绝不依赖可变分支或开发者个人工作区：
 
 ```text
-develop → CLI 版本同步 → 测试门禁 → cli-v 标签 → GitHub Actions → npm publish --provenance
+main → CLI 版本同步 → 测试门禁 → cli-v 标签 → GitHub Actions → npm publish --provenance
 ```
 
 CLI 工具包与托管 MCP 服务保持独立的版本管理轨道：
@@ -857,7 +861,7 @@ CLI 工具包与托管 MCP 服务保持独立的版本管理轨道：
 | **AI 可读索引** | [xmemo.dev/llms.txt](https://xmemo.dev/llms.txt) |
 
 - [XMemo 官网](https://xmemo.dev)
-- [MCP 服务端参考](./MCP-README.md)
+- [MCP 服务端参考](./MCP-README_CN.md)
 - [接入新客户端指南](./ADDING_CLIENTS.md)
 - [问题反馈 (Issues)](https://github.com/yonro/memory-os-cli/issues)
 - [版本发布记录 (Releases)](https://github.com/yonro/memory-os-cli/releases)

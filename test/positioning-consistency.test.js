@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { checkCapabilitiesFreshness } from '../scripts/check-doc-freshness.mjs';
 
 const repoRoot = path.resolve(process.cwd());
 
@@ -363,7 +364,7 @@ test('positioning: README first-screen Beyond MCP links use dedicated docs pages
   }
 });
 
-test('positioning: docs/product capabilities matrix dynamic facts are valid and within 120 days', () => {
+test('positioning: docs/product capabilities matrix dynamic facts carry valid verification dates and canonical links', () => {
   const capPath = path.join(repoRoot, 'docs', 'product', 'capabilities.md');
   assert.equal(fs.existsSync(capPath), true, 'docs/product/capabilities.md must exist');
   const content = fs.readFileSync(capPath, 'utf8');
@@ -373,8 +374,6 @@ test('positioning: docs/product capabilities matrix dynamic facts are valid and 
   assert.ok(tableRows.length >= 10, 'capabilities.md must contain capability table rows');
 
   const dateRegex = /As of (\d{4}-\d{2}-\d{2}), source: docs\.xmemo\.dev/;
-  const now = Date.now();
-  const maxAgeMs = 120 * 24 * 60 * 60 * 1000;
 
   for (const row of tableRows) {
     const match = row.match(dateRegex);
@@ -384,17 +383,9 @@ test('positioning: docs/product capabilities matrix dynamic facts are valid and 
     );
     const dateStr = match[1];
     const rowDate = new Date(`${dateStr}T00:00:00Z`);
-    assert.ok(!Number.isNaN(rowDate.getTime()), `Invalid date "${dateStr}" in row: ${row}`);
-
     assert.ok(
-      rowDate.getTime() <= now + 24 * 60 * 60 * 1000,
-      `Date "${dateStr}" in capabilities.md cannot be in the future`
-    );
-
-    const ageMs = now - rowDate.getTime();
-    assert.ok(
-      ageMs <= maxAgeMs,
-      `Date "${dateStr}" in capabilities.md is older than 120 days (${Math.floor(ageMs / (24 * 60 * 60 * 1000))} days)`
+      !Number.isNaN(rowDate.getTime()) && rowDate.toISOString().slice(0, 10) === dateStr,
+      `Invalid calendar date "${dateStr}" in row: ${row}`
     );
 
     assert.match(
@@ -403,6 +394,26 @@ test('positioning: docs/product capabilities matrix dynamic facts are valid and 
       `Row must contain a link to docs.xmemo.dev: ${row}`
     );
   }
+});
+
+test('positioning: check-doc-freshness enforces 120-day staleness window with deterministic clock', () => {
+  const capPath = path.join(repoRoot, 'docs', 'product', 'capabilities.md');
+  const content = fs.readFileSync(capPath, 'utf8');
+  const firstDateMatch = content.match(/As of (\d{4}-\d{2}-\d{2}), source: docs\.xmemo\.dev/);
+  assert.ok(firstDateMatch, 'capabilities.md must contain verification date');
+  const baseMs = new Date(`${firstDateMatch[1]}T00:00:00Z`).getTime();
+
+  const freshResult = checkCapabilitiesFreshness(content, { now: baseMs + 30 * 24 * 60 * 60 * 1000 });
+  assert.ok(freshResult.rowCount >= 10);
+
+  assert.throws(
+    () => checkCapabilitiesFreshness(content, { now: baseMs + 121 * 24 * 60 * 60 * 1000 }),
+    /older than 120 days/
+  );
+  assert.throws(
+    () => checkCapabilitiesFreshness(content, { now: baseMs - 5 * 24 * 60 * 60 * 1000 }),
+    /cannot be in the future/
+  );
 });
 
 test('positioning: docs/product pages exist and conform to scope invariants', () => {

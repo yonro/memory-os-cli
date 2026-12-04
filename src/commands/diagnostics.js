@@ -18,7 +18,7 @@ import {
   PRODUCT_NAME
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { fileExists } from '../core/runtime.js';
+import { fileExists, parseJsonConfig } from '../core/runtime.js';
 import {
   agentDiscoveryClientIds,
   bestEffortRootVersion,
@@ -28,9 +28,9 @@ import {
 import {
   endpointUrl,
   fetchJson,
-  normalizeBaseUrl,
   probe
 } from '../network/http.js';
+import { assertServiceOrigin } from '../api/client.js';
 import { writeLine } from '../core/io.js';
 import { serviceContext } from '../api/service-context.js';
 import { assertKnownOptions } from '../api/input.js';
@@ -56,6 +56,8 @@ import {
 } from '../core/pins.js';
 import { knownMcpServerNames } from '../mcp/core/names.js';
 import { jsonMcpClientDefinition } from '../mcp/formats/json.js';
+import { existingTomlMcpServerName } from '../mcp/formats/toml.js';
+import { hasHermesYamlMcpServer } from '../mcp/formats/yaml.js';
 
 export function writeDoctorHelp(io) {
   writeLine(io.stdout, 'Doctor commands:');
@@ -92,7 +94,7 @@ export async function doctorCommand(args, io) {
   }
   if (hasFlag(args, '--fix')) throw new UsageError(`Local config repair requires --client <${supportedDoctorClientIds().join('|')}>.`);
   if (hasFlag(args, '--services')) return await serviceDoctor(args, io);
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
   const outputJson = hasFlag(args, '--json');
   const timeoutMs = parsePositiveInteger(optionValue(args, '--timeout-ms') ?? '5000', '--timeout-ms');
   const nodeVersion = io.nodeVersion ?? process.versions.node;
@@ -100,10 +102,10 @@ export async function doctorCommand(args, io) {
   const discovery = await fetchJson(discoveryUrl, timeoutMs, io);
   ensureDiscoveryService(discovery, discoveryUrl);
 
-  const rootVersion = await bestEffortRootVersion(discovery, timeoutMs, io);
+  const rootVersion = await bestEffortRootVersion(discovery, timeoutMs, io, baseUrl);
   const mcpUrl = discoveryMcpUrl(discovery, baseUrl);
   const checks = [
-    { name: 'node_version', ok: Number.parseInt(nodeVersion.split('.')[0], 10) >= 20, detail: nodeVersion },
+    { name: 'node_version', ok: Number.parseInt(nodeVersion.split('.')[0], 10) >= 22, detail: nodeVersion },
     { name: 'discovery_reachable', ok: true, detail: discoveryUrl },
     { name: 'mcp_url_present', ok: Boolean(mcpUrl), detail: mcpUrl ?? 'missing' },
     { name: 'no_remote_code_execution', ok: booleanValue(discovery, ['security', 'no_remote_code_execution']) === true, detail: String(booleanValue(discovery, ['security', 'no_remote_code_execution'])) },
@@ -187,15 +189,50 @@ async function serviceDoctor(args, io) {
 
 function requestedServices(args) {
   const supported = new Set(['memory', 'knowledge', 'dream', 'cloud-skill']);
-  const index = args.indexOf('--services');
-  const selector = index === -1 ? null : args[index + 1];
-  if (selector && !selector.startsWith('-')) {
+  const valuedFlags = new Set(['--team', '--base-url', '--url', '--timeout-ms', '--deadline']);
+  let selector = null;
+  let selectorIndex = -1;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === '--') break;
+    if (token.startsWith('--services=')) {
+      selector = token.slice('--services='.length);
+      break;
+    }
+    if (token === '--services') {
+      if (args[i + 1] && !args[i + 1].startsWith('-')) {
+        selector = args[i + 1];
+        selectorIndex = i + 1;
+      }
+      break;
+    }
+  }
+
+  for (let pos = 0; pos < args.length; pos += 1) {
+    const token = args[pos];
+    if (token === '--') {
+      if (pos + 1 < args.length) {
+        throw new UsageError(`Unexpected positional argument: ${args[pos + 1]}.`);
+      }
+      break;
+    }
+    if (pos === selectorIndex) continue;
+    if (token.startsWith('--')) {
+      if (valuedFlags.has(token)) {
+        pos += 1;
+      }
+      continue;
+    }
+    if (!token.startsWith('-')) {
+      throw new UsageError(`Unexpected positional argument: ${token}.`);
+    }
+  }
+
+  if (selector !== null) {
     const names = selector.split(',').map((name) => name.trim()).filter(Boolean);
     if (names.length === 0 || names.some((name) => !supported.has(name))) {
       throw new UsageError(`--services accepts a comma-separated subset of: ${[...supported].join(', ')}.`);
-    }
-    for (let position = 0; position < args.length; position += 1) {
-      if (!args[position].startsWith('-') && position !== index + 1) throw new UsageError(`Unexpected positional argument: ${args[position]}.`);
     }
     return new Set(names);
   }
@@ -209,7 +246,7 @@ export function writeDiscoveryHelp(io) {
 }
 
 export async function doctorDiscovery(args, io) {
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
   const outputJson = hasFlag(args, '--json');
   const timeoutMs = parsePositiveInteger(optionValue(args, '--timeout-ms') ?? '5000', '--timeout-ms');
   const discoveryUrl = endpointUrl(baseUrl, '/.well-known/agent-discovery.json');
@@ -251,15 +288,16 @@ export function writeStatusHelp(io) {
   return 0;
 }
 
-function isClientMcpConfigured(client, text) {
+export function isClientMcpConfigured(client, text) {
+  if (!text || !text.trim()) return false;
   const kind = client.mcp?.configKind ?? 'json';
   const names = knownMcpServerNames();
   if (kind === 'json' || kind === 'local-proxy') {
     try {
-      const parsed = JSON.parse(text);
+      const parsed = parseJsonConfig(text, 'mcp-config', { allowJsonc: true });
       if (parsed && typeof parsed === 'object') {
         const def = jsonMcpClientDefinition(client.id);
-        const sectionName = def?.section ?? 'mcpServers';
+        const sectionName = def?.section ?? client.mcp?.section ?? 'mcpServers';
         const section = parsed[sectionName] ?? parsed.mcpServers ?? parsed.servers;
         if (section && typeof section === 'object') {
           for (const name of names) {
@@ -276,15 +314,10 @@ function isClientMcpConfigured(client, text) {
     return false;
   }
   if (kind === 'toml') {
-    return names.some((name) => text.includes(`[mcp_servers.${name}]`));
+    return Boolean(existingTomlMcpServerName(text));
   }
   if (kind === 'yaml') {
-    const lines = text.split(/\r?\n/);
-    const mcpIdx = lines.findIndex((l) => l.trim().startsWith('mcp_servers:'));
-    if (mcpIdx !== -1) {
-      return names.some((name) => lines.slice(mcpIdx).some((l) => l.trim().startsWith(`${name}:`)));
-    }
-    return false;
+    return hasHermesYamlMcpServer(text);
   }
   return false;
 }
@@ -433,7 +466,7 @@ export async function statusCommand(args, io) {
     allowEmpty: true
   });
 
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args, io.env));
+  const baseUrl = assertServiceOrigin(baseUrlOption(args, io.env));
   const outputJson = hasFlag(args, '--json');
   const timeoutMs = parsePositiveInteger(optionValue(args, '--timeout-ms') ?? '5000', '--timeout-ms');
   const endpoints = [

@@ -2380,7 +2380,7 @@ test('setup kiro shorthand writes config and profile with --yes', async () => {
   assert.equal(config.mcpServers.XMemo.url, 'https://mcp.example.test/mcp');
   assert.equal(config.mcpServers.XMemo.command, undefined);
   assert.equal(config.mcpServers.XMemo.headers.Authorization, undefined);
-  assert.deepEqual(config.mcpServers.XMemo.oauth.oauthScopes, ['memory:read', 'knowledge:read']);
+  assert.deepEqual(config.mcpServers.XMemo.oauth.oauthScopes, ['memory:read', 'memory:write', 'knowledge:read']);
   assert.match(config.mcpServers.XMemo.headers['X-Memory-OS-Agent-Instance-ID'], /^xmemo-/);
   assert.doesNotMatch(JSON.stringify(config), /secret-token-that-must-not-leak/);
 

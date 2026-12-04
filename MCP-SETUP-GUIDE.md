@@ -14,8 +14,8 @@
 
 ```bash
 export XMEMO_KEY="your-xmemo-token-here"
-export XMEMO_AGENT_ID="your-client-name"        # 可选，如 claude-code, cursor
-export XMEMO_AGENT_INSTANCE_ID="$(uuidgen)"     # 可选，设备级唯一标识
+export XMEMO_AGENT_ID="your-client-name"              # 可选，如 claude-code, cursor
+export XMEMO_AGENT_INSTANCE_ID="xmemo-my-workstation" # 可选，建议使用固定设备标识（不要每次启动重新生成）
 ```
 
 **Windows (PowerShell)**：
@@ -23,7 +23,7 @@ export XMEMO_AGENT_INSTANCE_ID="$(uuidgen)"     # 可选，设备级唯一标识
 ```powershell
 $env:XMEMO_KEY = "your-xmemo-token-here"
 $env:XMEMO_AGENT_ID = "your-client-name"
-$env:XMEMO_AGENT_INSTANCE_ID = [Guid]::NewGuid().ToString()
+$env:XMEMO_AGENT_INSTANCE_ID = "xmemo-my-workstation"
 ```
 
 **Windows (CMD)**：
@@ -31,8 +31,10 @@ $env:XMEMO_AGENT_INSTANCE_ID = [Guid]::NewGuid().ToString()
 ```cmd
 set XMEMO_KEY=your-xmemo-token-here
 set XMEMO_AGENT_ID=your-client-name
-set XMEMO_AGENT_INSTANCE_ID=random-guid-here
+set XMEMO_AGENT_INSTANCE_ID=xmemo-my-workstation
 ```
+
+> 💡 **推荐做法**：直接运行 `xmemo setup <client>`，CLI 会自动生成并持久化稳定的本机随机 UUID 实例标识，无需手动维护 `XMEMO_AGENT_INSTANCE_ID`。
 
 ### 第 3 步：添加 MCP 配置
 
@@ -81,7 +83,7 @@ xmemo setup kiro
 xmemo setup kiro --auth key
 ```
 
-OAuth 默认只请求 `memory:read` 和 `knowledge:read`。需要写入时，在 Kiro OAuth 配置中加入对应 write scope 并重新授权。Key 模式使用 `Bearer ${XMEMO_KEY}`；Key 权限由服务端签发时确定。`xmemo login` 的 CLI 凭据不会自动导入 Kiro。
+OAuth 默认请求 `memory:read`、`memory:write` 和 `knowledge:read`。如需调整权限范围，可在 Kiro OAuth 配置中修改 `oauth.oauthScopes` 并重新授权。Key 模式使用 `Bearer ${XMEMO_KEY}`；Key 权限由服务端签发时确定。`xmemo login` 的 CLI 凭据不会自动导入 Kiro。
 
 已有配置出现反复弹出授权页面、认证成功后仍超时，可先离线检查，再修复：
 
@@ -163,7 +165,7 @@ Cursor 的 CLI 配置使用 `XMEMO_KEY` Bearer Token；只有 Cursor marketplace
 
 > 官方文档：[Copilot CLI 接入指南](https://docs.xmemo.dev/docs/mcp/copilot-cli)
 
-Copilot CLI 需要本地代理（因为它不支持远程 HTTP 直接连接）：
+Copilot CLI 默认使用本地代理模式（也支持通过 `xmemo setup copilot --auth oauth` 配置远程 OAuth 模式）：
 
 ```bash
 # 1. 安装 XMemo CLI
@@ -172,10 +174,10 @@ npm install -g @xmemo/client
 # 2. 登录并保存 token
 xmemo login
 
-# 3. 配置 Copilot CLI
+# 3. 配置 Copilot CLI（默认本地代理；或传 --auth oauth 使用直连 OAuth）
 xmemo setup copilot
 
-# 4. 启动本地代理（保持运行）
+# 4. 本地代理模式下启动代理（保持运行）
 xmemo mcp proxy
 ```
 
@@ -223,11 +225,11 @@ bearer_token_env_var = "XMEMO_KEY"
 
 ---
 
-### Antigravity 2.0
+### Antigravity / Antigravity 2.0
 
 > 官方文档：[XMemo MCP 概览](https://docs.xmemo.dev/docs/mcp/overview)
 
-配置文件：`~/.antigravity2/mcp.json`
+配置文件：`~/.gemini/config/mcp_config.json`（Antigravity / Antigravity IDE / Antigravity 2.0 / Antigravity CLI）
 
 ```json
 {
@@ -243,7 +245,7 @@ bearer_token_env_var = "XMEMO_KEY"
 }
 ```
 
-Antigravity 2.0 支持 OAuth，首次使用时会自动打开浏览器完成授权。
+Antigravity 支持 OAuth，推荐运行 `xmemo setup antigravity`（或 `xmemo setup antigravity2`），首次使用时会自动打开浏览器完成授权。
 
 ---
 
@@ -251,17 +253,35 @@ Antigravity 2.0 支持 OAuth，首次使用时会自动打开浏览器完成授�
 
 > 官方文档：[Windsurf 接入指南](https://docs.xmemo.dev/docs/mcp/windsurf) · [MCP 概览](https://docs.xmemo.dev/docs/mcp/overview)
 
-这些客户端使用 Bearer Token。不同版本的配置键可能不同，推荐用对应的 CLI ID 生成配置：`xmemo setup windsurf`（或别名 `xmemo setup devin-desktop`）或 `xmemo setup cline`。
+这些客户端使用 Bearer Token，但连接地址字段名不同：推荐直接运行 `xmemo setup windsurf`（或别名 `xmemo setup devin-desktop`）或 `xmemo setup cline` 生成对应配置。
+
+**Devin Desktop / Windsurf**（`~/.codeium/windsurf/mcp_config.json`，使用 `serverUrl`）：
 
 ```json
 {
   "mcpServers": {
     "XMemo": {
-      "type": "streamable-http",
-      "url": "https://xmemo.dev/mcp",
+      "serverUrl": "https://xmemo.dev/mcp",
       "headers": {
         "Authorization": "Bearer ${env:XMEMO_KEY}",
-        "X-Memory-OS-Agent-ID": "your-client-id",
+        "X-Memory-OS-Agent-ID": "devin-desktop",
+        "X-Memory-OS-Agent-Instance-ID": "${XMEMO_AGENT_INSTANCE_ID}"
+      }
+    }
+  }
+}
+```
+
+**Cline**（`cline_mcp_settings.json`，使用 `httpUrl`）：
+
+```json
+{
+  "mcpServers": {
+    "XMemo": {
+      "httpUrl": "https://xmemo.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:XMEMO_KEY}",
+        "X-Memory-OS-Agent-ID": "cline",
         "X-Memory-OS-Agent-Instance-ID": "${XMEMO_AGENT_INSTANCE_ID}"
       }
     }
@@ -310,8 +330,9 @@ Qwen 使用 MCP OAuth，无需在 MCP 配置中写入 `XMEMO_KEY`：
 或者运行 XMemo CLI 的连通性检查：
 
 ```bash
-xmemo token status --verify
-xmemo smoke --client <your-client>
+xmemo account status --verify
+xmemo doctor
+xmemo doctor --client codex --smoke   # Codex 专属配置冒烟检查
 ```
 
 ---
@@ -321,11 +342,11 @@ xmemo smoke --client <your-client>
 | 问题 | 可能原因 | 解决方案 |
 |------|----------|----------|
 | "无法连接到 XMemo" | 网络、地址或客户端传输配置错误 | 运行 `xmemo doctor`，确认地址为 `https://xmemo.dev/mcp`，再检查客户端日志 |
-| "401 Unauthorized" | Token 缺失、无效或过期 | 运行 `xmemo auth status --verify`；按输出重新登录或更新 `XMEMO_KEY` |
+| "401 Unauthorized" | Token 缺失、无效或过期 | 运行 `xmemo account status --verify`；按输出重新登录或更新 `XMEMO_KEY` |
 | "403 Forbidden" | Token 有效，但缺少所需 scope 或当前资源不在授权范围 | 重新授权包含所需 scope 的正式凭据，并确认使用的是已授权的项目/团队范围；不要仅为绕过错误而扩大 scope |
 | "OAuth 窗口未弹出" | 当前客户端不是 CLI 标记的 MCP OAuth 客户端，或客户端未重载配置 | 先运行 `xmemo mcp add <client-id> --write` 并重启客户端；对于 Bearer 客户端改为在同一启动环境设置 `XMEMO_KEY` |
 | "工具未显示" | MCP 配置未加载、服务名重复或客户端缓存旧配置 | 检查生成配置中的 `XMemo`、重启/Reload MCP，再运行 `xmemo doctor` |
-| `XMEMO_KEY` 未检测到 | 环境变量没有传给启动客户端的那个进程 | 在启动客户端的同一终端运行 `xmemo auth status` 或 `xmemo token status --verify`，设置变量后重新启动客户端；不要把 token 写入项目文件 |
+| `XMEMO_KEY` 未检测到 | 环境变量没有传给启动客户端的那个进程 | 在启动客户端的同一终端运行 `xmemo account status` 或 `xmemo account token status --verify`，设置变量后重新启动客户端；不要把 token 写入项目文件 |
 | 召回结果为空 | 查询词、path、scope 或项目范围不匹配 | 先确认认证成功，再使用明确的查询词和正确的授权 scope；项目上下文必须传入准确的 `project_id`，不能只传项目名 |
 | 项目范围错误 | 使用了错误的 scope、team 或 project ID | 使用当前账号已授权的精确 `project_id`；不要通过扩大范围来掩盖 ID 错误 |
 | `XMEMO_AGENT_INSTANCE_ID` 每次变化 | 每次启动都重新生成实例 ID | 使用稳定的用户环境变量，或运行 `xmemo mcp add <client-id> --write` 让 CLI 保存用户级实例 ID；不要将其提交到 git |

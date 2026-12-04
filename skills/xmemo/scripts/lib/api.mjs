@@ -9,7 +9,8 @@ import {
   REST_ROUTES,
   exitCodeForErrorCode,
 } from './core.mjs';
-import { configureEgressRequest } from './openclaw-egress.mjs';
+import { configureEgressRequest, isOpenClawSentinel } from './openclaw-egress.mjs';
+import { supportsNodeEnvProxy } from './origin-guard.mjs';
 import { printAuthErrorHint } from './auth-hint.mjs';
 import {
   sanitizeTerminalText,
@@ -107,17 +108,11 @@ export function extractExpiresInSeconds(data) {
 }
 
 export function formatRemainingValidity(seconds) {
-  const totalSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const secs = totalSeconds % 60;
-  if (hours > 0) {
-    return `${hours}h${minutes}m${secs}s`;
-  }
-  if (minutes > 0) {
-    return `${minutes}m${secs}s`;
-  }
-  return `${secs}s`;
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0 ? `${h}h${m}m${s}s` : m > 0 ? `${m}m${s}s` : `${s}s`;
 }
 
 export function outputRestError(code, message, options, dataOrRequestId, explicitExitCode = null) {
@@ -125,31 +120,19 @@ export function outputRestError(code, message, options, dataOrRequestId, explici
     ? sanitizeTerminalText(dataOrRequestId.trim())
     : extractRequestId(dataOrRequestId);
   const safeMessage = (typeof message === 'string' && message.trim()) ? sanitizeTerminalText(message.trim()) : describeError(message);
-  if (options && options.json) {
-    const errorObj = { code, message: safeMessage };
-    if (reqId) {
-      errorObj.request_id = reqId;
-    }
-    console.log(safeJson({ ok: false, error: errorObj }));
+  if (options?.json) {
+    console.log(safeJson({ ok: false, error: { code, message: safeMessage, ...(reqId ? { request_id: reqId } : {}) } }));
   } else {
-    const reqSuffix = reqId ? ` (request_id: ${reqId})` : '';
-    console.error(`Error: ${safeMessage} (Code: ${code})${reqSuffix}`);
+    console.error(`Error: ${safeMessage} (Code: ${code})${reqId ? ` (request_id: ${reqId})` : ''}`);
   }
-  const resolvedExitCode = explicitExitCode !== null
-    ? explicitExitCode
-    : (exitCodeForErrorCode(code) ?? EXIT_CODE.USER_ERROR);
-  if (resolvedExitCode === EXIT_CODE.AUTH_ERROR && (!options || !options.json)) {
-    printAuthErrorHint(options?.credential);
-  }
+  const resolvedExitCode = explicitExitCode !== null ? explicitExitCode : (exitCodeForErrorCode(code) ?? EXIT_CODE.USER_ERROR);
+  if (resolvedExitCode === EXIT_CODE.AUTH_ERROR && !options?.json) printAuthErrorHint(options?.credential);
   process.exit(resolvedExitCode);
 }
 
 export function outputContentTooLarge(message, options) {
-  if (options && options.json) {
-    console.log(safeJson({ ok: false, error: { code: 'content_too_large', message } }));
-  } else {
-    console.error(`Error: ${message}`);
-  }
+  if (options?.json) console.log(safeJson({ ok: false, error: { code: 'content_too_large', message } }));
+  else console.error(`Error: ${message}`);
   process.exit(EXIT_CODE.USER_ERROR);
 }
 
@@ -198,11 +181,27 @@ export function handleRestError(res, { notFoundMessage, context = 'REST request'
   return data;
 }
 
+export function skillEndpointUrl(baseUrl, apiPath) {
+  if (/^https?:\/\//i.test(apiPath)) return new URL(apiPath);
+  const url = new URL(baseUrl);
+  const qIdx = apiPath.indexOf('?');
+  const rawPath = qIdx === -1 ? apiPath : apiPath.slice(0, qIdx);
+  const rawSearch = qIdx === -1 ? '' : apiPath.slice(qIdx);
+  const basePrefix = url.pathname.replace(/\/+$/, '');
+  const cleanPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  url.pathname = basePrefix && !cleanPath.startsWith(`${basePrefix}/`) && cleanPath !== basePrefix
+    ? `${basePrefix}${cleanPath}`
+    : cleanPath;
+  url.search = rawSearch;
+  url.hash = '';
+  return url;
+}
+
 // HTTP request helper
 export function makeHttpRequest(baseUrl, apiPath, method, body = null, headers = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     try {
-      const url = new URL(apiPath, baseUrl);
+      const url = skillEndpointUrl(baseUrl, apiPath);
       const client = url.protocol === 'https:' ? https : http;
       const bodyStr = body ? JSON.stringify(body) : null;
       const reqHeaders = {
@@ -219,20 +218,40 @@ export function makeHttpRequest(baseUrl, apiPath, method, body = null, headers =
       const authorizationHeader = Object.entries(reqHeaders)
         .find(([key]) => key.toLowerCase() === 'authorization')?.[1];
       configureEgressRequest(options, authorizationHeader, url);
+      const bearerMatch = typeof authorizationHeader === 'string'
+        ? authorizationHeader.match(/^Bearer\s+(\S+)$/i)
+        : null;
+      if (bearerMatch && isOpenClawSentinel(bearerMatch[1]) && !supportsNodeEnvProxy(process.versions.node)) {
+        const error = new Error(
+          `OpenClaw egress proxy requires Node.js >= 22.21 or >= 24 so NODE_USE_ENV_PROXY=1 is honored by https.request (running ${process.version}).`
+        );
+        error.exitCode = EXIT_CODE.USER_ERROR;
+        throw error;
+      }
       if (authorizationHeader && url.origin !== new URL(DEFAULT_BASE_URL).origin && !warnedCredentialOrigins.has(url.origin)) {
         warnedCredentialOrigins.add(url.origin);
         console.error(`⚠️ Sending an XMemo credential to custom origin ${url.origin}. Continue only if this host is trusted.`);
       }
 
+      const effectiveTimeoutMs = Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS);
       let settled = false;
+      let deadlineTimer = null;
+      const clearDeadline = () => {
+        if (deadlineTimer) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = null;
+        }
+      };
       const settleResolve = (value) => {
         if (settled) return;
         settled = true;
+        clearDeadline();
         resolve(value);
       };
       const settleReject = (error) => {
         if (settled) return;
         settled = true;
+        clearDeadline();
         reject(error);
       };
       const req = client.request(url, options, (res) => {
@@ -243,6 +262,7 @@ export function makeHttpRequest(baseUrl, apiPath, method, body = null, headers =
           if (responseBytes > MAX_RESPONSE_BYTES) {
             const error = new Error(`Server response exceeded the ${MAX_RESPONSE_BYTES}-byte safety limit.`);
             settleReject(error);
+            req.destroy();
             res.destroy();
             return;
           }
@@ -259,8 +279,12 @@ export function makeHttpRequest(baseUrl, apiPath, method, body = null, headers =
         res.on('error', settleReject);
         res.on('aborted', () => settleReject(new Error('Server response was interrupted.')));
       });
-      req.setTimeout(timeoutMs, () => {
-        req.destroy(new Error(`Request timed out after ${timeoutMs} ms.`));
+      deadlineTimer = setTimeout(() => {
+        req.destroy(new Error(`Request timed out after ${effectiveTimeoutMs} ms.`));
+      }, effectiveTimeoutMs);
+      deadlineTimer.unref?.();
+      req.setTimeout(effectiveTimeoutMs, () => {
+        req.destroy(new Error(`Request timed out after ${effectiveTimeoutMs} ms.`));
       });
       req.on('error', settleReject);
       if (bodyStr) {

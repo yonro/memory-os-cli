@@ -286,7 +286,9 @@ async function memoryList(args, io, context) {
         const total = res?.data?.total;
         return { memories, total, limitUsed: currentLimit };
       } catch (error) {
-        if (error?.code === 'RESPONSE_TOO_LARGE' || /limit/i.test(error?.message || '')) {
+        const isPayloadTooLarge = error?.code === 'RESPONSE_TOO_LARGE'
+          || (error?.httpStatus !== 429 && error?.httpStatus !== 403 && /response.*limit|payload.*too.*large|exceeded.*byte/i.test(error?.message || ''));
+        if (isPayloadTooLarge) {
           if (currentLimit > 25) {
             currentLimit = Math.max(25, Math.floor(currentLimit / 2));
             continue;
@@ -666,7 +668,7 @@ async function contextRecall(args, io, context) {
     let updatedContextText = data.context_text;
     for (const item of items) {
       if (item.expanded && item._originalContent && updatedContextText.includes(item._originalContent)) {
-        updatedContextText = updatedContextText.replace(item._originalContent, item.content);
+        updatedContextText = updatedContextText.replace(item._originalContent, () => item.content);
       }
     }
     data.context_text = updatedContextText;

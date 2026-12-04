@@ -1,4 +1,13 @@
 import { DEFAULT_DEVICE_LOGIN_SCOPES } from '../network/auth.js';
+import {
+  SCHEMA_PREREQUISITE_CODES,
+  COMMERCIAL_PLAN_ENTITLEMENT_CODES,
+  COMMERCIAL_CAPACITY_CODES,
+  COMMERCIAL_QUOTA_CODES,
+  COMMERCIAL_TRANSIENT_409_CODES,
+  COMMERCIAL_TRANSIENT_RATE_CODES,
+  commercialRefusalDefaultMessage
+} from '../shared/refusal-codes.js';
 
 export const EXIT_CODES = Object.freeze({
   SUCCESS: 0,
@@ -110,36 +119,10 @@ export class PrerequisiteRequiredError extends ServiceClientError {
   }
 }
 
-const CAPACITY_CONFLICT_CODES = new Set([
-  'inventory_capacity_exceeded',
-  'inventory_byodb_import_capacity_exceeded'
-]);
-
-const TRANSIENT_INVENTORY_CODES = new Set([
-  'inventory_census_incomplete',
-  'inventory_authority_incomplete',
-  'inventory_attempt_fenced',
-  'inventory_reconciliation_required',
-  'inventory_policy_projection_stale',
-  'inventory_destination_census_required',
-  'inventory_byodb_receipt_root_missing'
-]);
-
-const SCHEMA_PREREQUISITE_CODES = new Set([
-  'inventory_byodb_receipt_schema_missing'
-]);
-
-const COMMERCIAL_ENTITLEMENT_403_CODES = new Set([
-  'byodb_plan_required_for_write',
-  'byodb_managed_service_stopped',
-  'usage_feature_denied',
-  'usage_subject_denied',
-  'inventory_subject_denied'
-]);
-
-const QUOTA_429_CODES = new Set([
-  'usage_capacity_exceeded'
-]);
+const CAPACITY_CONFLICT_CODES = COMMERCIAL_CAPACITY_CODES;
+const TRANSIENT_INVENTORY_CODES = COMMERCIAL_TRANSIENT_409_CODES;
+const COMMERCIAL_ENTITLEMENT_403_CODES = COMMERCIAL_PLAN_ENTITLEMENT_CODES;
+const QUOTA_429_CODES = COMMERCIAL_QUOTA_CODES;
 
 export function formatErrorDetail(detail) {
   if (detail === undefined || detail === null) return '';
@@ -225,8 +208,12 @@ export function classifyHttpFailure(status, payload) {
       nextAction = 'xmemo account login --scopes knowledge:write,memory:write';
     } else if (serviceCode === 'byodb_plan_required_for_write' || serviceCode === 'byodb_managed_service_stopped') {
       nextAction = 'Check your BYODB plan status and workspace entitlement in the XMemo Console (/me), or upgrade your plan to re-enable writes.';
+    } else if (SCHEMA_PREREQUISITE_CODES.has(serviceCode)) {
+      nextAction = 'Apply pending BYODB schema migrations before retrying this operation.';
     } else if (COMMERCIAL_ENTITLEMENT_403_CODES.has(serviceCode)) {
-      nextAction = 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).';
+      nextAction = serviceCode?.startsWith('dream_')
+        ? (commercialRefusalDefaultMessage(serviceCode) ?? 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).')
+        : 'This feature or subject is not enabled for your current plan. Check your plan and workspace entitlements in the XMemo Console (/me).';
     } else {
       nextAction = 'Check authorized scopes, account roles, and team workspace.';
     }
@@ -251,6 +238,9 @@ export function classifyHttpFailure(status, payload) {
     if (QUOTA_429_CODES.has(serviceCode) || denialReason === 'quota_exhausted' || detailRetryable === false) {
       retryable = false;
       nextAction = 'Usage quota is exhausted for the current plan or period. Check usage or upgrade your plan in the XMemo Console (/me).';
+    } else if (COMMERCIAL_TRANSIENT_RATE_CODES.has(serviceCode)) {
+      retryable = true;
+      nextAction = commercialRefusalDefaultMessage(serviceCode) ?? 'Retry later; write requests will not automatically replay.';
     } else {
       retryable = true;
       nextAction = 'Retry later; write requests will not automatically replay.';

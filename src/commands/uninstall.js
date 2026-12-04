@@ -35,7 +35,7 @@ export async function uninstallCommand(args, io) {
     return writeUninstallHelp(io);
   }
 
-  const positionalCandidate = args[0] && !args[0].startsWith('--') && args[0] !== 'help' ? args[0] : null;
+  const positionalCandidate = args[0] && !args[0].startsWith('-') && args[0] !== 'help' ? args[0] : null;
   const optionArgs = positionalCandidate ? args.slice(1) : args;
   const uninstallAll = hasFlag(optionArgs, '--all');
   const outputJson = hasFlag(optionArgs, '--json');
@@ -110,7 +110,8 @@ export async function uninstallCommand(args, io) {
   }
 
   if (!skipConfirm) {
-    if (io.stdin.isTTY === false) {
+    const isNonInteractive = io.stdin?.isTTY === false || (io.stdin === process.stdin && !process.stdin.isTTY);
+    if (isNonInteractive) {
       throw new UsageError('Uninstall requires --yes or --dry-run when stdin is not interactive.');
     }
     const confirmed = await confirmUninstall(plan, io);

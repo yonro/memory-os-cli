@@ -1,11 +1,13 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { AGENT_INSTANCE_ENV_VAR } from '../../core/constants.js';
-import { bestEffortChmod, parseJsonConfig, readTextIfExists } from '../../core/runtime.js';
+import { UsageError } from '../../core/errors.js';
+import { atomicWriteFile, parseJsonConfig, readTextIfExists } from '../../core/runtime.js';
 import { stringValue } from '../../core/args.js';
 import { configRoot } from './paths.js';
+
+const INSTANCE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function identityClientId(clientId) {
   return (clientId === 'antigravity-ide' || clientId === 'antigravity2' || clientId === 'antigravity-cli')
@@ -13,10 +15,18 @@ function identityClientId(clientId) {
     : clientId;
 }
 
+export function validateAgentInstanceId(value, sourceLabel = AGENT_INSTANCE_ENV_VAR) {
+  if (typeof value !== 'string' || !INSTANCE_ID_PATTERN.test(value)) {
+    throw new UsageError(`${sourceLabel} must be 1..128 ASCII characters matching [A-Za-z0-9._:-].`);
+  }
+  return value;
+}
+
 export async function agentIdentity(clientId, env) {
   const targetClientId = identityClientId(clientId);
-  const configuredInstanceId = env[AGENT_INSTANCE_ENV_VAR];
+  const configuredInstanceId = env?.[AGENT_INSTANCE_ENV_VAR];
   if (configuredInstanceId) {
+    validateAgentInstanceId(configuredInstanceId, AGENT_INSTANCE_ENV_VAR);
     return {
       agentId: targetClientId,
       agentInstanceId: configuredInstanceId,
@@ -30,18 +40,16 @@ export async function agentIdentity(clientId, env) {
     return { agentId: targetClientId, agentInstanceId: existing, path: identityPath };
   }
 
-  const hostname = os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '-').substring(0, 32);
-  const generated = `xmemo-${hostname}`;
-  
-  await fs.mkdir(path.dirname(identityPath), { recursive: true, mode: 0o700 });
-  await bestEffortChmod(path.dirname(identityPath), 0o700);
-  await fs.writeFile(identityPath, `${JSON.stringify({ 
-    version: 1, 
-    deviceInstanceId: generated,
-    hostname: os.hostname(),
-    createdAt: new Date().toISOString()
-  }, null, 2)}\n`, { mode: 0o600 });
-  await bestEffortChmod(identityPath, 0o600);
+  const generated = `xmemo-${crypto.randomUUID()}`;
+  await atomicWriteFile(
+    identityPath,
+    `${JSON.stringify({
+      version: 1,
+      deviceInstanceId: generated,
+      createdAt: new Date().toISOString()
+    }, null, 2)}\n`,
+    { mode: 0o600 }
+  );
   return { agentId: targetClientId, agentInstanceId: generated, path: identityPath };
 }
 
@@ -52,7 +60,10 @@ export async function readDeviceInstanceIdentity(identityPath) {
   }
   const parsed = parseJsonConfig(existing, identityPath);
   const value = stringValue(parsed, ['deviceInstanceId']) || stringValue(parsed, ['agentInstanceId']);
-  return value || null;
+  if (!value || !INSTANCE_ID_PATTERN.test(value)) {
+    return null;
+  }
+  return value;
 }
 
 export function deviceInstanceIdentityPath(env) {
@@ -75,4 +86,3 @@ export function envReferenceIdentity(clientId) {
     path: `${AGENT_INSTANCE_ENV_VAR} environment variable`
   };
 }
-

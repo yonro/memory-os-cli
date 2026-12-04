@@ -16,8 +16,8 @@ import {
   TOKEN_ENV_VAR
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { writeLine } from '../core/io.js';
-import { isRepo, readTextIfExists, userHome } from '../core/runtime.js';
+import { readLineFromStdin, writeLine } from '../core/io.js';
+import { assertRealAncestorWithinRoot, atomicWriteFile, isRepo, normalizeComparePath, readTextIfExists, userHome } from '../core/runtime.js';
 import {
   getClient,
   supportedProfileClientIds as registrySupportedProfileClientIds
@@ -79,10 +79,10 @@ function memoryBehaviorProfile(clientId) {
 
 export function isHomeProfileTarget(targetPath, env = process.env, options = {}) {
   const home = userHome(env);
-  const resolvedTarget = path.resolve(targetPath);
-  const resolvedHome = path.resolve(home);
+  const resolvedTarget = normalizeComparePath(targetPath);
+  const resolvedHome = normalizeComparePath(home);
   const cwd = options.cwd ?? env.CWD ?? process.cwd();
-  const resolvedCwd = path.resolve(cwd);
+  const resolvedCwd = normalizeComparePath(cwd);
 
   const config = options.clientId ? profileClientConfig(options.clientId) : null;
   const markerDir = config?.markerDir ?? (config?.setupAlias ? `.${config.setupAlias}` : null);
@@ -126,35 +126,75 @@ export function generateUnifiedDiff(filePath, oldText, newText) {
   }
   const oldLines = splitLines(oldText);
   const newLines = splitLines(newText);
-  const m = oldLines.length;
-  const n = newLines.length;
-  const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
-  for (let i = 0; i < m; i++) {
-    for (let j = 0; j < n; j++) {
-      if (oldLines[i] === newLines[j]) {
-        dp[i + 1][j + 1] = dp[i][j] + 1;
-      } else {
-        dp[i + 1][j + 1] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+
+  let prefixLen = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) {
+    prefixLen++;
+  }
+
+  let suffixLen = 0;
+  while (
+    suffixLen < oldLines.length - prefixLen &&
+    suffixLen < newLines.length - prefixLen &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+
+  const oldMid = oldLines.slice(prefixLen, oldLines.length - suffixLen);
+  const newMid = newLines.slice(prefixLen, newLines.length - suffixLen);
+  const m = oldMid.length;
+  const n = newMid.length;
+
+  const edits = [];
+  for (let p = 0; p < prefixLen; p++) {
+    edits.push({ type: 'equal', line: oldLines[p], oldIndex: p, newIndex: p });
+  }
+
+  if (m * n <= 4_000_000) {
+    const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+    for (let i = 0; i < m; i++) {
+      for (let j = 0; j < n; j++) {
+        if (oldMid[i] === newMid[j]) {
+          dp[i + 1][j + 1] = dp[i][j] + 1;
+        } else {
+          dp[i + 1][j + 1] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
       }
     }
-  }
-  const edits = [];
-  let i = m;
-  let j = n;
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      edits.push({ type: 'equal', line: oldLines[i - 1], oldIndex: i - 1, newIndex: j - 1 });
-      i--;
-      j--;
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      edits.push({ type: 'add', line: newLines[j - 1], newIndex: j - 1 });
-      j--;
-    } else {
-      edits.push({ type: 'remove', line: oldLines[i - 1], oldIndex: i - 1 });
-      i--;
+    const midEdits = [];
+    let i = m;
+    let j = n;
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && oldMid[i - 1] === newMid[j - 1]) {
+        midEdits.push({ type: 'equal', line: oldMid[i - 1], oldIndex: prefixLen + i - 1, newIndex: prefixLen + j - 1 });
+        i--;
+        j--;
+      } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
+        midEdits.push({ type: 'add', line: newMid[j - 1], newIndex: prefixLen + j - 1 });
+        j--;
+      } else {
+        midEdits.push({ type: 'remove', line: oldMid[i - 1], oldIndex: prefixLen + i - 1 });
+        i--;
+      }
+    }
+    midEdits.reverse();
+    edits.push(...midEdits);
+  } else {
+    for (let i = 0; i < m; i++) {
+      edits.push({ type: 'remove', line: oldMid[i], oldIndex: prefixLen + i });
+    }
+    for (let j = 0; j < n; j++) {
+      edits.push({ type: 'add', line: newMid[j], newIndex: prefixLen + j });
     }
   }
-  edits.reverse();
+
+  for (let s = 0; s < suffixLen; s++) {
+    const oldIdx = oldLines.length - suffixLen + s;
+    const newIdx = newLines.length - suffixLen + s;
+    edits.push({ type: 'equal', line: oldLines[oldIdx], oldIndex: oldIdx, newIndex: newIdx });
+  }
   if (!edits.some(e => e.type !== 'equal')) {
     return '';
   }
@@ -262,17 +302,6 @@ export async function confirmProfileInstall(clientId, targetPath, io, options = 
     return true;
   }
   return false;
-}
-
-async function readLineFromStdin(stdin) {
-  let input = '';
-  for await (const chunk of stdin) {
-    input += chunk;
-    if (input.includes('\n')) {
-      break;
-    }
-  }
-  return input.split(/\r?\n/, 1)[0] ?? '';
 }
 
 function findModernSections(content) {
@@ -410,9 +439,19 @@ export async function profileInstallResult(clientId, targetPath, options = {}) {
   const removedDuplicatesCount = Math.max(0, sections.length - 1);
 
   if (write && changed) {
+    const cwd = options.cwd ?? options.env?.CWD ?? process.cwd();
+    const normTarget = normalizeComparePath(resolvedTarget);
+    const normCwd = normalizeComparePath(cwd);
+    if (normTarget === normCwd || normTarget.startsWith(normCwd + path.sep)) {
+      await assertRealAncestorWithinRoot(resolvedTarget, cwd, 'profile target');
+    }
+    const existingLstat = await fs.lstat(resolvedTarget).catch(() => null);
+    if (existingLstat?.isSymbolicLink()) {
+      throw new UsageError(`Refusing to overwrite symbolic link profile target: ${resolvedTarget}`);
+    }
     if (!isNewFile) {
       backupPath = `${resolvedTarget}.xmemo.bak`;
-      await fs.writeFile(backupPath, existing);
+      await atomicWriteFile(backupPath, existing, { mode: 0o600, rejectSymlink: true });
       if (options.io && !options.json) {
         writeLine(options.io.stdout, `Created backup at ${backupPath}`);
       }
@@ -423,8 +462,7 @@ export async function profileInstallResult(clientId, targetPath, options = {}) {
     if (removedDuplicatesCount > 0 && options.io && !options.json) {
       writeLine(options.io.stdout, `Removed ${removedDuplicatesCount} duplicate XMemo profile section${removedDuplicatesCount > 1 ? 's' : ''}`);
     }
-    await fs.mkdir(path.dirname(resolvedTarget), { recursive: true });
-    await fs.writeFile(resolvedTarget, nextText);
+    await atomicWriteFile(resolvedTarget, nextText, { mode: 0o644, preserveExistingMode: true, rejectSymlink: true });
   }
 
   const diff = isNewFile ? '(new file)' : generateUnifiedDiff(resolvedTarget, existing, nextText);
@@ -501,7 +539,13 @@ export async function profileUninstallResult(clientId, targetPath, options = {})
     }
     changed = nextText !== existing;
     if (write && changed) {
-      await fs.writeFile(resolvedTarget, nextText);
+      const cwd = options.cwd ?? options.env?.CWD ?? process.cwd();
+      const normTarget = normalizeComparePath(resolvedTarget);
+      const normCwd = normalizeComparePath(cwd);
+      if (normTarget === normCwd || normTarget.startsWith(normCwd + path.sep)) {
+        await assertRealAncestorWithinRoot(resolvedTarget, cwd, 'profile target');
+      }
+      await atomicWriteFile(resolvedTarget, nextText, { mode: 0o644, preserveExistingMode: true, rejectSymlink: true });
     }
   }
 

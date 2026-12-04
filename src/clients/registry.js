@@ -34,7 +34,10 @@ import {
   defaultWindsurfConfigPath,
   defaultZedConfigPath
 } from '../config/paths.js';
-import { defaultCopilotConfigPath } from '../mcp/identity/paths.js';
+import {
+  defaultCopilotConfigPath,
+  isGenericSharedParentDir
+} from '../mcp/identity/paths.js';
 import {
   appendGrokServerConfig,
   appendTomlServerConfig,
@@ -50,7 +53,8 @@ import {
 import {
   jsonClientSnippet,
   mergeJsonClientMcpConfig,
-  removeJsonClientMcpConfig
+  removeJsonClientMcpConfig,
+  setJsonClientRegistryLookup
 } from '../mcp/formats/json.js';
 import {
   mergeCopilotMcpConfig,
@@ -871,20 +875,7 @@ export const CLIENT_REGISTRY = [
     mcp: {
       configKind: 'local-proxy',
       defaultConfigPath: defaultCopilotConfigPath,
-      configPathCandidates: (env) => {
-        const candidates = [];
-        if (process.platform === 'win32' && env?.APPDATA) {
-          candidates.push(path.join(env.APPDATA, 'Code', 'User', 'mcp.json'));
-        } else {
-          const home = userHome(env);
-          if (process.platform === 'darwin') {
-            candidates.push(path.join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json'));
-          }
-          candidates.push(path.join(home, '.config', 'Code', 'User', 'mcp.json'));
-        }
-        candidates.push(defaultCopilotConfigPath(env));
-        return candidates;
-      },
+      configPathCandidates: (env) => [defaultCopilotConfigPath(env)],
       buildSnippet: null,
       writeConfig: async (configPath, proxyUrl, _identity, options = {}) => {
         await mergeCopilotMcpConfig(configPath, proxyUrl, options.force);
@@ -929,6 +920,11 @@ export const CLIENT_REGISTRY = [
       serverKind: 'http',
       urlKey: 'url',
       authentication: 'oauth',
+      requiredTopLevel: { schema_version: 1 },
+      extra: {
+        type: 'streamable-http',
+        mode: 'optional'
+      },
       writeNextSteps: (io) => {
         writeLine(io.stdout, 'Next steps:');
         writeLine(io.stdout, '  1. Run `muse mcp login XMemo` in an external terminal to complete OAuth authorization.');
@@ -983,6 +979,20 @@ export const MCP_CLIENTS = new Map();
 
 function enrichClient(client) {
   if (client.mcp) {
+    if (client.mcp.configKind === 'json') {
+      if (!client.mcp.buildSnippet) {
+        client.mcp.buildSnippet = (mcpUrl, identity, options = {}) =>
+          jsonClientSnippet(client.id, mcpUrl, identity, options);
+      }
+      if (!client.mcp.writeConfig) {
+        client.mcp.writeConfig = (configPath, mcpUrl, identity, options = {}) =>
+          mergeJsonClientMcpConfig(client.id, configPath, mcpUrl, identity, options.force, options);
+      }
+      if (!client.mcp.removeConfig) {
+        client.mcp.removeConfig = (configPath, options = {}) =>
+          removeJsonClientMcpConfig(client.id, configPath, options);
+      }
+    }
     if (!client.defaultConfigPath) client.defaultConfigPath = client.mcp.defaultConfigPath;
     if (!client.writeConfig) client.writeConfig = client.mcp.writeConfig;
     if (!client.removeConfig) client.removeConfig = client.mcp.removeConfig;
@@ -1015,6 +1025,7 @@ function rebuildClientIndices() {
       MCP_CLIENTS.set(client.id, client);
     }
   }
+  setJsonClientRegistryLookup(getClient, () => CLIENT_REGISTRY);
 }
 rebuildClientIndices();
 
@@ -1081,12 +1092,13 @@ async function detectClientByCandidates(clientId, env, options = {}) {
   }
   const candidates = client.mcp?.configPathCandidates ? client.mcp.configPathCandidates(env) : [];
   const home = userHome(env);
+  const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   for (const filePath of candidates) {
     if (await fileExists(filePath)) {
       return { detected: true, path: filePath };
     }
     const parentDir = path.dirname(filePath);
-    if (parentDir !== home && await fileExists(parentDir)) {
+    if (norm(parentDir) !== norm(home) && !isGenericSharedParentDir(parentDir, env) && await fileExists(parentDir)) {
       return { detected: true, path: filePath };
     }
   }

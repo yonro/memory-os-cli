@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { run } from '../src/cli.js';
 import { resolveTarget } from '../src/core/target-resolver.js';
 import { Plan, executePlan, printPlan } from '../src/core/plan-runner.js';
@@ -52,7 +52,21 @@ function discoveryFetch() {
   };
 }
 
-function createMockIo({ stdin = '', env = {}, cwd = process.cwd(), fetch = discoveryFetch() } = {}) {
+const defaultMockSandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-cmd-model-mock-'));
+after(() => fs.rm(defaultMockSandbox, { recursive: true, force: true }));
+
+function createMockIo({ stdin = '', env = {}, cwd = defaultMockSandbox, fetch = discoveryFetch() } = {}) {
+  const effectiveHome = env.HOME || env.USERPROFILE || path.join(defaultMockSandbox, 'home');
+  const isolatedEnv = {
+    HOME: effectiveHome,
+    USERPROFILE: effectiveHome,
+    APPDATA: env.APPDATA ?? path.join(effectiveHome, 'appdata'),
+    LOCALAPPDATA: env.LOCALAPPDATA ?? path.join(effectiveHome, 'localappdata'),
+    XDG_CONFIG_HOME: env.XDG_CONFIG_HOME ?? path.join(effectiveHome, 'xdg-config'),
+    XDG_DATA_HOME: env.XDG_DATA_HOME ?? path.join(effectiveHome, 'xdg-data'),
+    XMEMO_CONFIG_HOME: env.XMEMO_CONFIG_HOME ?? path.join(effectiveHome, '.xmemo-cfg'),
+    ...env
+  };
   let stdout = '';
   let stderr = '';
   const listeners = {};
@@ -76,7 +90,7 @@ function createMockIo({ stdin = '', env = {}, cwd = process.cwd(), fetch = disco
         yield stdin;
       }
     },
-    env,
+    env: isolatedEnv,
     cwd,
     fetch
   };
@@ -172,8 +186,16 @@ test('Principle 4: Synthetic client dynamically registered supports setup, unins
     const mcpSupported = supportedClientsForResource('mcp').map((c) => c.id);
     assert.ok(mcpSupported.includes('synthetic-test-client'));
 
+    const synthEnv = {
+      HOME: tmpDir,
+      USERPROFILE: tmpDir,
+      LOCALAPPDATA: tmpDir,
+      XDG_CONFIG_HOME: tmpDir,
+      XMEMO_CONFIG_HOME: path.join(tmpDir, '.xmemo-cfg')
+    };
+
     // 2. Run mcp install with synthetic client
-    const { io: ioMcp } = createMockIo();
+    const { io: ioMcp } = createMockIo({ env: synthEnv });
     const mcpCode = await run(
       ['mcp', 'install', 'synthetic-test-client', '--url', 'https://api.example.com', '--write', '--config', configPath],
       ioMcp
@@ -183,7 +205,7 @@ test('Principle 4: Synthetic client dynamically registered supports setup, unins
     assert.equal(writtenConfig.mcpServers.XMemo.url, 'https://api.example.com/mcp');
 
     // 3. Run uninstall with synthetic client
-    const { io: ioUninst } = createMockIo({ stdin: 'y\n' });
+    const { io: ioUninst } = createMockIo({ stdin: 'y\n', env: synthEnv });
     const uninstCode = await run(['uninstall', 'synthetic-test-client', '--yes'], ioUninst);
     assert.equal(uninstCode, 0);
 
@@ -524,11 +546,12 @@ test('setup openclaw defaults to plugin and skill; --no-skill skips skill', asyn
 test('skill install --dry-run without npm on PATH produces plan and exits 0', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xmemo-no-npm-'));
   try {
+    const targetDir = path.join(tmpDir, 'xmemo-skill');
     const { io, getStdout } = createMockIo({
       env: { PATH: '' },
       cwd: tmpDir
     });
-    const code = await run(['skill', 'install', '--dir', tmpDir, '--dry-run'], io);
+    const code = await run(['skill', 'install', '--dir', targetDir, '--dry-run'], io);
     assert.equal(code, 0);
     assert.match(getStdout(), /Would install XMemo Skill/);
   } finally {

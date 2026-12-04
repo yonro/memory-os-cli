@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { fileExists } from '../../core/runtime.js';
+import { isGenericSharedParentDir } from '../identity/paths.js';
 import {
   getClient,
   supportedMcpClientIds
@@ -29,7 +30,8 @@ export async function detectedSetupTargets(clientIds, env, mcpClients) {
       if (seen.has(resolved)) {
         continue;
       }
-      if (await fileExists(configPath) || await fileExists(path.dirname(configPath))) {
+      const parentDir = path.dirname(configPath);
+      if (await fileExists(configPath) || (!isGenericSharedParentDir(parentDir, env) && await fileExists(parentDir))) {
         seen.add(resolved);
         targets.push(buildTarget(clientId, resolved, mcpClients));
         break;

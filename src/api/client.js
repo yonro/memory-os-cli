@@ -1,18 +1,18 @@
 import { CLI_VERSION, COMMAND_NAME } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
 import { endpointUrl, normalizeBaseUrl } from '../network/http.js';
+import { isLoopbackHostname } from '../shared/origin-guard.js';
 import { ContractRequiredError, InterruptedError, ServiceClientError, UnknownOutcomeError, classifyHttpFailure } from './errors.js';
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
 export function assertServiceOrigin(baseUrl) {
   const normalized = normalizeBaseUrl(baseUrl);
   const supplied = new URL(baseUrl);
   const parsed = new URL(normalized);
   if (supplied.username || supplied.password || supplied.search || supplied.hash) throw new UsageError('Service URL must not contain credentials, query parameters, or fragments.');
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname))) {
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname))) {
     throw new UsageError('Service URL must use HTTPS; HTTP is allowed only for loopback development URLs.');
   }
   return normalized;
@@ -130,11 +130,15 @@ export function createServiceClient({
   return Object.freeze({ baseUrl: serviceBaseUrl, request });
 }
 
+const MAX_RETRY_DELAY_MS = 30_000;
+
 function retryDelayMs(retryAfter, attempt) {
-  if (typeof retryAfter === 'string' && /^\d+(?:\.\d+)?$/u.test(retryAfter.trim())) return Math.ceil(Number(retryAfter) * 1000);
+  if (typeof retryAfter === 'string' && /^\d+(?:\.\d+)?$/u.test(retryAfter.trim())) {
+    return Math.min(MAX_RETRY_DELAY_MS, Math.ceil(Number(retryAfter) * 1000));
+  }
   if (typeof retryAfter === 'string') {
     const dateMs = Date.parse(retryAfter);
-    if (Number.isFinite(dateMs)) return Math.max(0, dateMs - Date.now());
+    if (Number.isFinite(dateMs)) return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, dateMs - Date.now()));
   }
   const baseMs = attempt === 0 ? 250 : 1000;
   return Math.round(baseMs * (0.8 + Math.random() * 0.4));

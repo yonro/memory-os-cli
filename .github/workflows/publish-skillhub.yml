@@ -22,17 +22,20 @@ permissions:
 
 jobs:
   publish:
-    # Trigger only on successful Package XMemo Skill release assets for skill-v tags,
-    # or on manual workflow_dispatch.
+    # Trigger on successful automated release run of Package XMemo Skill release assets
+    # when head_branch starts with skill-v, or on direct manual workflow_dispatch.
     if: >-
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'release' &&
        startsWith(github.event.workflow_run.head_branch, 'skill-v')) ||
       github.event_name == 'workflow_dispatch'
+    environment: skillhub
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event.workflow_run.head_branch }}
+      RELEASE_TAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.event.workflow_run.head_branch }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
     steps:
       - name: Validate Release tag
@@ -50,21 +53,28 @@ jobs:
           echo "semver=$semver" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '22.22.0'
 
       - name: Install skillhub CLI safely
         shell: bash
+        env:
+          SKILLHUB_INSTALLER_SHA256: ${{ vars.SKILLHUB_INSTALLER_SHA256 }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
           installer_dir="$(mktemp -d)"
+          trap 'rm -rf "$installer_dir"' EXIT
           curl -fsSL https://skillhub.cn/install/install.sh -o "$installer_dir/install.sh"
           echo "Installer SHA256:"
           sha256sum "$installer_dir/install.sh"
+          if [[ ! "${SKILLHUB_INSTALLER_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Required environment/repository variable SKILLHUB_INSTALLER_SHA256 is unset or invalid (expected 64-char hex SHA-256)." >&2
+            exit 1
+          fi
+          echo "${SKILLHUB_INSTALLER_SHA256}  $installer_dir/install.sh" | sha256sum -c -
           bash "$installer_dir/install.sh" --cli-only
-          rm -rf "$installer_dir"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
           skillhub --version
@@ -84,6 +94,14 @@ jobs:
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" -p xmemo-skill.tar.gz --dir "$archive_dir"
 
           echo "Extracting release archive to payload directory..."
+          if tar -tvf "$archive_dir/xmemo-skill.tar.gz" | grep -E '^[lhbcps]' >/dev/null 2>&1; then
+            echo "ERROR: Release archive contains disallowed symbolic links, hardlinks, or device entries." >&2
+            exit 1
+          fi
+          if tar -tf "$archive_dir/xmemo-skill.tar.gz" | grep -E '(^/|(^|/)\.\.(/|$))' >/dev/null 2>&1; then
+            echo "ERROR: Release archive contains unsafe path traversal entries." >&2
+            exit 1
+          fi
           tar -xzf "$archive_dir/xmemo-skill.tar.gz" -C "$payload_dir"
           rm -rf "$archive_dir"
 

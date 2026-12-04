@@ -10,7 +10,9 @@ process.stdout?.on?.('error', handleEpipe);
 process.stderr?.on?.('error', handleEpipe);
 
 const interruptController = new AbortController();
-const serviceCommand = ['memory', 'context', 'state', 'restart', 'knowledge', 'dream', 'cloud-skill'].includes(process.argv[2]) || (process.argv[2] === 'doctor' && process.argv.includes('--services'));
+const firstCommandArg = process.argv.slice(2).find((arg) => arg && !arg.startsWith('-'));
+const serviceCommand = ['memory', 'context', 'state', 'restart', 'knowledge', 'dream', 'cloud-skill'].includes(firstCommandArg)
+  || (firstCommandArg === 'doctor' && process.argv.includes('--services'));
 const interrupt = () => interruptController.abort();
 if (serviceCommand) process.once('SIGINT', interrupt);
 

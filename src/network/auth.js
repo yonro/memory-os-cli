@@ -12,14 +12,18 @@ import {
   PACKAGE_NAME,
   TOKEN_ENV_VAR
 } from '../core/constants.js';
+import { validateDiscoveryUrl } from './discovery.js';
 import { endpointUrl, postJson } from './http.js';
 import { UsageError } from '../core/errors.js';
 import {
+  atomicWriteFile,
   bestEffortChmod,
   parseJsonConfig,
   readAll,
   readTextIfExists,
-  sleep
+  sanitizeTerminalText,
+  sleep,
+  userHome
 } from '../core/runtime.js';
 
 export const DEVICE_LOGIN_SCOPES = Object.freeze([
@@ -66,24 +70,57 @@ export async function startDeviceLogin(baseUrl, timeoutMs, io, requestedScopes =
   if (!deviceCode || !verificationUri) {
     throw new UsageError(`Device login did not return device_code and verification_uri from ${baseUrl}.`);
   }
+  validateVerificationUrl(verificationUri, baseUrl);
+  const verificationUriComplete = stringValue(payload, ['verification_uri_complete']);
+  if (verificationUriComplete) {
+    validateVerificationUrl(verificationUriComplete, baseUrl);
+  }
+
+  const rawExpires = Number(payload.expires_in);
+  const expiresIn = Number.isFinite(rawExpires) && rawExpires > 0
+    ? Math.min(1800, Math.max(10, Math.floor(rawExpires)))
+    : 600;
+  const rawInterval = Number(payload.interval);
+  const interval = Number.isFinite(rawInterval) && rawInterval > 0
+    ? Math.min(60, Math.max(1, Math.floor(rawInterval)))
+    : 5;
 
   return {
     deviceCode,
     userCode: stringValue(payload, ['user_code']),
     verificationUri,
-    verificationUriComplete: stringValue(payload, ['verification_uri_complete']),
+    verificationUriComplete,
     scopes,
-    expiresIn: Number.isFinite(Number(payload.expires_in)) ? Number(payload.expires_in) : 600,
-    interval: Number.isFinite(Number(payload.interval)) ? Math.max(1, Number(payload.interval)) : 5
+    expiresIn,
+    interval
   };
 }
 
+function validateVerificationUrl(candidate, baseUrl) {
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new UsageError('Device login returned an invalid verification URL.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new UsageError('Device login returned a verification URL containing embedded credentials.');
+  }
+  const baseParsed = new URL(baseUrl);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && parsed.hostname === baseParsed.hostname)) {
+    throw new UsageError(`Device login returned an insecure verification URL (${parsed.protocol}).`);
+  }
+  validateDiscoveryUrl(candidate, baseUrl, 'Device login verification URL');
+}
+
 export async function pollDeviceLogin(baseUrl, start, loginTimeoutMs, httpTimeoutMs, io, options = {}) {
-  const deadline = Date.now() + Math.min(start.expiresIn * 1000, loginTimeoutMs);
+  const boundedTimeoutMs = Math.min(2_147_483_647, Math.max(1000, loginTimeoutMs));
+  const deadline = Date.now() + Math.min(start.expiresIn * 1000, boundedTimeoutMs);
   const sleepFn = io.sleep ?? sleep;
   let intervalSeconds = start.interval;
   while (Date.now() <= deadline) {
     const payload = await postJson(endpointUrl(baseUrl, DEVICE_LOGIN_TOKEN_PATH), {
+      client_id: PACKAGE_NAME,
       device_code: start.deviceCode,
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
     }, httpTimeoutMs, io, { allowDevicePending: true });
@@ -181,6 +218,32 @@ export async function readStoredCredential(env) {
   const credentialPath = credentialsPath(env);
   const content = await readTextIfExists(credentialPath);
   if (!content.trim()) {
+    if (!env?.XMEMO_CONFIG_HOME && !env?.MEMORY_OS_CONFIG_HOME) {
+      const skillCredPath = path.join(userHome(env), '.xmemo', 'skill-credentials.json');
+      const skillContent = await readTextIfExists(skillCredPath);
+      if (skillContent.trim()) {
+        try {
+          const skillParsed = JSON.parse(skillContent);
+          const skillToken = stringValue(skillParsed, ['token']);
+          if (
+            skillToken
+            && skillParsed.credential_type !== 'temporary'
+            && skillParsed.plaintext_storage_consent === true
+          ) {
+            const boundOrigin = stringValue(skillParsed, ['origin']) ?? stringValue(skillParsed, ['baseUrl']);
+            return {
+              path: skillCredPath,
+              token: skillToken,
+              storage: stringValue(skillParsed, ['storage']) ?? 'plaintext-user-file',
+              encryption: 'none',
+              plaintextStorageConsent: true,
+              account: null,
+              metadata: boundOrigin ? { origin: boundOrigin, baseUrl: boundOrigin } : {}
+            };
+          }
+        } catch {}
+      }
+    }
     return { path: credentialPath, token: null };
   }
   const parsed = parseJsonConfig(content, credentialPath);
@@ -252,7 +315,7 @@ function configRoot(env) {
   if (env.XDG_CONFIG_HOME) {
     return path.join(env.XDG_CONFIG_HOME, 'xmemo');
   }
-  const home = env.HOME || os.homedir();
+  const home = userHome(env);
   return path.join(home, '.config', 'xmemo');
 }
 
@@ -270,8 +333,7 @@ async function writePlaintextCredential(credentialPath, token, metadata = {}) {
     metadata,
     token
   };
-  await fs.writeFile(credentialPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-  await bestEffortChmod(credentialPath, 0o600);
+  await atomicWriteFile(credentialPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
 }
 
 export function validateToken(token) {

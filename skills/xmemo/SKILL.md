@@ -156,9 +156,10 @@ Every command provided by the bundled Skill entrypoint, its primary purpose, and
 | `profile` | Print recommended agent instructions | [agent-profile.md](references/agent-profile.md) |
 | `version` | Check Skill updates (`--check`) | [Details][run] |
 | `upgrade` | Print update commands | [Details][run] |
+| `cloud-skill` | Subcommand dispatcher (`list\|show\|render`) | [Details][cmd] |
 | `cloud-skill-list` | List Cloud Skills (read-only) | [Details][cmd] |
 | `cloud-skill-show` | Show Cloud Skill (read-only) | [Details][cmd] |
-| `cloud-skill-render` | Render Cloud Skill (read-only, alias: `cloud-skill`) | [Details][cmd] |
+| `cloud-skill-render` | Render Cloud Skill (read-only) | [Details][cmd] |
 | `login` | Device login (`--allow-plaintext`) | [Details][auth] |
 | `register` | Sandbox registration | [Details][auth] |
 | `auth` | Manage credentials & sandbox tokens | [Details][auth] |

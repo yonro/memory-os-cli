@@ -3,7 +3,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { hasFlag, optionValue } from '../core/args.js';
 import { UsageError } from '../core/errors.js';
-import { isPlainObject, parseJsonConfig } from '../core/runtime.js';
+import { atomicWriteFile, isPlainObject, parseJsonConfig } from '../core/runtime.js';
+import { isLoopbackHostname } from '../shared/origin-guard.js';
 import { defaultKiroConfigPath } from '../mcp/identity/paths.js';
 import { jsonClientServerConfig } from '../mcp/formats/json.js';
 import { writeLine } from '../core/io.js';
@@ -12,10 +13,21 @@ import { writeLine } from '../core/io.js';
 export async function kiroDoctor(args, io) {
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
-    const flag = args[i];
-    if (!['--client', '--config', '--auth', '--fix', '--json'].includes(flag) || seen.has(flag)) throw new UsageError('Unsupported or duplicate Kiro doctor option. Use --client kiro [--config PATH] [--auth oauth|key] [--fix] [--json].');
+    const rawFlag = args[i];
+    if (rawFlag === '--') break;
+    const eqIdx = rawFlag.startsWith('--') ? rawFlag.indexOf('=') : -1;
+    const flag = eqIdx === -1 ? rawFlag : rawFlag.slice(0, eqIdx);
+    if (!['--client', '--config', '--auth', '--fix', '--json'].includes(flag) || seen.has(flag)) {
+      throw new UsageError('Unsupported or duplicate Kiro doctor option. Use --client kiro [--config PATH] [--auth oauth|key] [--fix] [--json].');
+    }
+    if (eqIdx !== -1 && !['--client', '--config', '--auth'].includes(flag)) {
+      throw new UsageError(`Option ${flag} does not take a value.`);
+    }
     seen.add(flag);
-    if (['--client', '--config', '--auth'].includes(flag)) { optionValue(args, flag); i++; }
+    if (['--client', '--config', '--auth'].includes(flag)) {
+      optionValue(args, flag);
+      if (eqIdx === -1) i++;
+    }
   }
   const configPath = optionValue(args, '--config') ?? defaultKiroConfigPath(io.env);
   const auth = optionValue(args, '--auth');
@@ -25,7 +37,7 @@ export async function kiroDoctor(args, io) {
   try { raw = await fs.readFile(configPath, 'utf8'); }
   catch (e) { if (e.code !== 'ENOENT') throw new UsageError('Cannot read Kiro config.'); }
   let config;
-  try { config = raw === undefined ? {} : parseJsonConfig(raw, configPath); }
+  try { config = raw === undefined ? {} : parseJsonConfig(raw, configPath, { allowJsonc: true }); }
   catch { throw new UsageError('Kiro config is invalid JSON; unchanged.'); }
   if (!isPlainObject(config) || (config.mcpServers !== undefined && !isPlainObject(config.mcpServers))) throw new UsageError('Invalid Kiro MCP configuration; unchanged.');
   const server = config.mcpServers?.XMemo;
@@ -41,7 +53,11 @@ export async function kiroDoctor(args, io) {
   if (typeof authorization === 'string' && authorization !== 'Bearer ${XMEMO_KEY}') issues.push('nonstandard_authorization_header');
   let endpoint = server?.url ?? (legacy ? server.args.find(a => typeof a === 'string' && /^https?:\/\//.test(a)) : undefined);
   let validEndpoint = false;
-  try { const u = new URL(endpoint); validEndpoint = u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash && u.pathname === '/mcp'; } catch { /* reported below */ }
+  try {
+    const u = new URL(endpoint);
+    const protoOk = u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHostname(u.hostname));
+    validEndpoint = protoOk && !u.username && !u.password && !u.search && !u.hash && (u.pathname === '/mcp' || u.pathname.endsWith('/mcp'));
+  } catch { /* reported below */ }
   if (!validEndpoint) issues.push('invalid_or_missing_https_endpoint');
   const mode = auth ?? (authorization && !server?.oauth && !legacy ? 'key' : 'oauth');
   if (auth && isPlainObject(server) && ((auth === 'key' && !authorization) || (auth === 'oauth' && authorization))) issues.push('authentication_mode_change');
@@ -58,12 +74,11 @@ export async function kiroDoctor(args, io) {
     const backupPath = `${configPath}.xmemo-backup-${randomUUID()}`;
     await fs.writeFile(backupPath, raw, { flag: 'wx', mode: 0o600 });
     // Refuse to overwrite a concurrent editor change after creating the backup.
-    if (await fs.readFile(configPath, 'utf8') !== raw) throw new UsageError('Kiro config changed during repair; retry after the editor finishes.');
-    const temporary = path.join(path.dirname(configPath), `.xmemo-repair-${randomUUID()}.tmp`);
-    try {
-      await fs.writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-      await fs.rename(temporary, configPath);
-    } finally { await fs.rm(temporary, { force: true }); }
+    if (await fs.readFile(configPath, 'utf8') !== raw) {
+      await fs.rm(backupPath, { force: true }).catch(() => {});
+      throw new UsageError('Kiro config changed during repair; retry after the editor finishes.');
+    }
+    await atomicWriteFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, followSymlink: true });
     Object.assign(report, { ok: true, fixed: true, backupPath });
   }
   report.nextStep = report.fixed ? 'Reload Kiro. Complete OAuth consent or supply XMEMO_KEY in the launching environment. Verify a real tool call; config repair does not prove authentication.' : report.ok ? 'Configuration check passed; verify authentication in Kiro.' : 'Run xmemo doctor --client kiro --fix to repair a recognized configuration.';

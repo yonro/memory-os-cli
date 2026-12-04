@@ -25,19 +25,21 @@ import { pluginCommand } from './commands/plugin.js';
 import { initCommand } from './commands/init.js';
 import { envCommand, writePrivacy } from './config/env.js';
 import { UsageError } from './core/errors.js';
+import { sanitizeSensitiveValue } from './shared/origin-guard.js';
+import { sanitizeTerminalText } from './core/runtime.js';
 import { writeHelp, writeHelpJson } from './ui/help.js';
 import { defaultIo, writeLine } from './core/io.js';
 import { contextCommand, memoryCommand, restartCommand, stateCommand } from './commands/service.js';
 import { knowledgeCommand } from './commands/knowledge.js';
 import { dreamCommand } from './commands/dream.js';
 import { cloudSkillCommand } from './commands/cloud-skill.js';
-import { hasFlag, parseDurationMs } from './core/args.js';
+import { hasFlag, optionsBeforeTerminator, parseDurationMs } from './core/args.js';
 import { errorToExitCode } from './api/errors.js';
 import { writeFailure } from './api/envelope.js';
 
 function emitDeprecationHint(io, message, args) {
   const isJson = hasFlag(args, '--json');
-  const isHelp = hasFlag(args, '--help') || hasFlag(args, '-h') || args.includes('help');
+  const isHelp = hasFlag(args, '--help') || hasFlag(args, '-h') || optionsBeforeTerminator(args).includes('help');
   if (!isJson && !isHelp) {
     writeLine(io.stderr, message);
   }
@@ -58,7 +60,8 @@ export async function run(args, io = defaultIo()) {
     }
 
     if (command === 'help') {
-      const nonFlagArgs = args.slice(1).filter((a) => a && !a.startsWith('-'));
+      const subArgs = optionsBeforeTerminator(args.slice(1));
+      const nonFlagArgs = subArgs.filter((a) => a && !a.startsWith('-'));
       if (nonFlagArgs.length === 0 || nonFlagArgs[0] === 'help') {
         if (hasFlag(args, '--json')) {
           writeHelpJson(io);
@@ -67,10 +70,8 @@ export async function run(args, io = defaultIo()) {
         writeHelp(io);
         return 0;
       }
-      if (hasFlag(args, '--json')) {
-        return await run([...args.slice(1).filter((a) => a !== 'help'), '--json'], io);
-      }
-      return await run([...args.slice(1).filter((a) => a !== 'help'), '--help'], io);
+      const forwarded = subArgs.filter((a) => a !== 'help' && a !== '--help' && a !== '-h' && a !== '--json');
+      return await run([...forwarded, '--help', ...(hasFlag(args, '--json') ? ['--json'] : [])], io);
     }
 
     if (command === '--version' || command === '-v' || command === 'version') {
@@ -197,11 +198,25 @@ export async function run(args, io = defaultIo()) {
     if (command === 'dream') return await dreamCommand(args.slice(1), io);
     if (command === 'cloud-skill') return await cloudSkillCommand(args.slice(1), io);
 
-    throw new UsageError(`Unknown command: ${command}`);
+    const safeUnknown = sanitizeSensitiveValue(sanitizeTerminalText(command, 80))
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1[REDACTED]@');
+    throw new UsageError(`Unknown command: ${safeUnknown}`);
   } catch (error) {
     if (hasFlag(args, '--json')) {
-      const commandParts = args.filter((a) => a && !a.startsWith('-')).slice(0, 2);
-      const commandName = commandParts.join('.') || 'command';
+      const leading = [];
+      for (const token of optionsBeforeTerminator(args)) {
+        if (token.startsWith('-')) {
+          if (token === '--json') continue;
+          break;
+        }
+        if (/^[a-z][a-z0-9-]*$/.test(token)) {
+          leading.push(token);
+        } else {
+          break;
+        }
+        if (leading.length === 2) break;
+      }
+      const commandName = leading.join('.') || 'command';
       writeFailure(io, commandName, error);
       if (error instanceof UsageError) {
         writeLine(io.stderr, `Error: ${error.message}`);
@@ -236,8 +251,22 @@ function normalizeCliArgs(args) {
       continue;
     }
     const equalOption = /^--([^=]+)=(.*)$/u.exec(argument);
-    if (equalOption) expanded.push(`--${equalOption[1]}`, equalOption[2]);
-    else expanded.push(argument);
+    if (equalOption) {
+      const [, optName, optVal] = equalOption;
+      if (
+        optVal.startsWith('-')
+        && optVal !== '-'
+        && optName !== 'timeout'
+        && optName !== 'wait-timeout'
+        && optName !== 'execution-timeout'
+      ) {
+        expanded.push(argument);
+      } else {
+        expanded.push(`--${optName}`, optVal);
+      }
+    } else {
+      expanded.push(argument);
+    }
   }
   for (let index = 0; index < expanded.length; index += 1) {
     if (expanded[index] === '--') break;

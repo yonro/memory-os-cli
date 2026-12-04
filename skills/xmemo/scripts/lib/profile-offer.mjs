@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { resolveSkillHome } from './core.mjs';
 
 export const MAX_OFFERS = 3;
 export const RECALLS_BETWEEN_OFFERS = 5;
 export const STATUSES = Object.freeze(['later', 'never']);
 
 export function getStateFilePath() {
-  return path.join(os.homedir(), '.xmemo', 'profile-offer.json');
+  return path.join(resolveSkillHome(process.env), '.xmemo', 'profile-offer.json');
 }
 
 export function readOfferState() {
@@ -32,29 +33,36 @@ export function readOfferState() {
 }
 
 export function writeOfferState(state) {
+  let tmpPath = null;
   try {
     const filePath = getStateFilePath();
     const dir = path.dirname(filePath);
+    try {
+      if (fs.lstatSync(dir).isSymbolicLink()) return;
+    } catch {}
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
       fs.chmodSync(dir, 0o700);
-    } catch {
-      // Some platforms do not support POSIX permission bits
-    }
+    } catch {}
+    try {
+      if (fs.lstatSync(filePath).isSymbolicLink()) return;
+    } catch {}
     const payload = JSON.stringify({
       status: state.status ?? null,
       recalls: Number.isInteger(state.recalls) ? state.recalls : 0,
       offers: Number.isInteger(state.offers) ? state.offers : 0,
       lastOfferRecalls: Number.isInteger(state.lastOfferRecalls) ? state.lastOfferRecalls : 0,
     }, null, 2) + '\n';
-    fs.writeFileSync(filePath, payload, { encoding: 'utf8', mode: 0o600 });
-    try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {
-      // Best effort chmod
-    }
+    tmpPath = path.join(dir, `.profile-offer.tmp.${process.pid}.${randomUUID().slice(0, 8)}`);
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmpPath, 0o600); } catch {}
+    fs.renameSync(tmpPath, filePath);
+    tmpPath = null;
+    try { fs.chmodSync(filePath, 0o600); } catch {}
   } catch {
-    // Load and save failures are silent and never change command outcome
+    if (tmpPath) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
   }
 }
 

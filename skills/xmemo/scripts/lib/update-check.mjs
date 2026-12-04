@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { makeHttpRequest, parseJsonResponse, describeError } from './api.mjs';
-import { EXIT_CODE, REST_ROUTES, exitCodeForError } from './core.mjs';
+import { EXIT_CODE, REST_ROUTES, exitCodeForError, resolveSkillHome } from './core.mjs';
 
 export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const NOTIFY_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -50,8 +50,7 @@ export function isUpdateCheckDisabled() {
 }
 
 export function getUpdateCheckCachePath() {
-  const home = process.env.USERPROFILE || process.env.HOME || os.homedir();
-  return path.join(home, '.xmemo', 'skill-update-check.json');
+  return path.join(resolveSkillHome(process.env), '.xmemo', 'skill-update-check.json');
 }
 
 export async function readUpdateCheckCache(cachePath = getUpdateCheckCachePath()) {
@@ -66,11 +65,23 @@ export async function readUpdateCheckCache(cachePath = getUpdateCheckCachePath()
 }
 
 export async function writeUpdateCheckCache(cachePath = getUpdateCheckCachePath(), data) {
+  let tmpPath = null;
   try {
-    await fs.mkdir(path.dirname(cachePath), { recursive: true });
-    await fs.writeFile(cachePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    const dir = path.dirname(cachePath);
+    const dirStat = await fs.lstat(dir).catch(() => null);
+    if (dirStat?.isSymbolicLink()) return;
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    await fs.chmod(dir, 0o700).catch(() => {});
+    const targetStat = await fs.lstat(cachePath).catch(() => null);
+    if (targetStat?.isSymbolicLink()) return;
+    tmpPath = path.join(dir, `.skill-update-check.tmp.${process.pid}.${randomUUID().slice(0, 8)}`);
+    await fs.writeFile(tmpPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    await fs.chmod(tmpPath, 0o600).catch(() => {});
+    await fs.rename(tmpPath, cachePath);
+    tmpPath = null;
+    await fs.chmod(cachePath, 0o600).catch(() => {});
   } catch {
-    // Fail silently on cache write failure
+    if (tmpPath) await fs.unlink(tmpPath).catch(() => {});
   }
 }
 

@@ -1,3 +1,6 @@
 * text=auto
+bin/** text eol=lf
+scripts/** text eol=lf
+packages/** text eol=lf
 skills/xmemo/** text eol=lf
 skills/install.sh text eol=lf

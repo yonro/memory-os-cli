@@ -1,10 +1,7 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-
 import { MCP_SERVER_NAME } from '../../core/constants.js';
 import { UsageError } from '../../core/errors.js';
 import {
-  bestEffortChmod,
+  atomicWriteFile,
   isPlainObject,
   parseJsonConfig,
   readTextIfExists
@@ -18,7 +15,7 @@ export async function removeCopilotMcpConfig(configPath, options = {}) {
     return { removed: false, reason: 'missing' };
   }
 
-  const parsed = parseJsonConfig(existing, configPath);
+  const parsed = parseJsonConfig(existing, configPath, { allowJsonc: true });
   if (!isPlainObject(parsed)) {
     throw new UsageError(`Copilot MCP JSON config must be an object: ${configPath}`);
   }
@@ -40,16 +37,14 @@ export async function removeCopilotMcpConfig(configPath, options = {}) {
   }
 
   if (!options.preview) {
-    await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
-    await fs.writeFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
-    await bestEffortChmod(configPath, 0o600);
+    await atomicWriteFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600, followSymlink: true });
   }
   return { removed: true };
 }
 
 export async function mergeCopilotMcpConfig(configPath, proxyUrl, force = false) {
   const existing = await readTextIfExists(configPath);
-  const parsed = existing.trim().length === 0 ? {} : parseJsonConfig(existing, configPath);
+  const parsed = existing.trim().length === 0 ? {} : parseJsonConfig(existing, configPath, { allowJsonc: true });
 
   if (!isPlainObject(parsed)) {
     throw new UsageError(`Copilot MCP JSON config must be an object: ${configPath}`);
@@ -60,14 +55,15 @@ export async function mergeCopilotMcpConfig(configPath, proxyUrl, force = false)
   }
 
   const existingName = existingJsonMcpServerName(parsed.mcpServers);
-  if (existingName && !force) {
+  if (existingName && existingName !== MCP_SERVER_NAME && !force) {
     throw new UsageError(`MCP config already contains mcpServers.${existingName}. Edit ${configPath} manually to avoid duplicate server definitions, or use --force to overwrite.`);
+  }
+  if (existingName && existingName !== MCP_SERVER_NAME && force) {
+    delete parsed.mcpServers[existingName];
   }
 
   parsed.mcpServers[MCP_SERVER_NAME] = copilotLocalProxyServerConfig(proxyUrl);
-  await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
-  await fs.writeFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
-  await bestEffortChmod(configPath, 0o600);
+  await atomicWriteFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600, followSymlink: true });
 }
 
 export function copilotLocalProxyServerConfig(proxyUrl) {
@@ -83,4 +79,3 @@ export function copilotDirectOAuthServerConfig(mcpUrl) {
     url: mcpUrl
   };
 }
-

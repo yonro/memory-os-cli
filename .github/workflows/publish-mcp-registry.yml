@@ -15,27 +15,83 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    environment: mcp-registry
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REGISTRY_TAG: ${{ inputs.registry_tag }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 0
-
-      - name: Verify MCP Registry metadata
-        run: node scripts/check-release-version.mjs --channel mcp --tag "${{ inputs.registry_tag }}"
-
-      - name: Install MCP Registry publisher
+      - name: Validate MCP Registry tag
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL \
-            https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz \
-            | tar xz mcp-publisher
+          if [[ ! "$REGISTRY_TAG" =~ ^mcp-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "MCP Registry releases must use an mcp-v<major>.<minor>.<patch> tag; got: $REGISTRY_TAG" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22.22.0'
+
+      - name: Verify MCP Registry metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REGISTRY_TAG" =~ ^mcp-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag_commit="$(git rev-parse "refs/tags/${REGISTRY_TAG}^{commit}")"
+          head_commit="$(git rev-parse HEAD)"
+          if [[ "$head_commit" != "$tag_commit" ]]; then
+            echo "Checked-out commit ($head_commit) does not match signed/tagged release $REGISTRY_TAG ($tag_commit)." >&2
+            exit 1
+          fi
+          node scripts/check-release-version.mjs --channel mcp --tag "$REGISTRY_TAG"
+
+      - name: Install MCP Registry publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_json="$(mktemp)"
+          archive_path="$(mktemp)"
+          trap 'rm -f "$release_json" "$archive_path"' EXIT
+
+          gh api repos/modelcontextprotocol/registry/releases/latest > "$release_json"
+          asset_url="$(jq -er '.assets[] | select(.name == "mcp-publisher_linux_amd64.tar.gz") | .browser_download_url' "$release_json")"
+          asset_digest="$(jq -er '.assets[] | select(.name == "mcp-publisher_linux_amd64.tar.gz") | .digest' "$release_json")"
+
+          if [[ "$asset_url" != https://github.com/modelcontextprotocol/registry/releases/download/* ]]; then
+            echo "Unexpected mcp-publisher download URL: $asset_url" >&2
+            exit 1
+          fi
+          if [[ ! "$asset_digest" =~ ^sha256:([0-9a-f]{64})$ ]]; then
+            echo "Missing or invalid SHA-256 digest for mcp-publisher asset: $asset_digest" >&2
+            exit 1
+          fi
+          expected_sha256="${BASH_REMATCH[1]}"
+
+          curl -fsSL "$asset_url" -o "$archive_path"
+          actual_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+          if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+            echo "SHA-256 mismatch for mcp-publisher archive: expected $expected_sha256, got $actual_sha256" >&2
+            exit 1
+          fi
+
+          tar -xzf "$archive_path" mcp-publisher
+          chmod +x ./mcp-publisher
           ./mcp-publisher --help
 
       - name: Authenticate with GitHub OIDC

@@ -1,4 +1,5 @@
 import { hasFlag, optionValue } from '../core/args.js';
+import { assertServiceOrigin } from '../api/client.js';
 import { baseUrlOption } from '../network/base-url.js';
 import {
   AGENT_ID_ENV_VAR,
@@ -8,12 +9,30 @@ import {
   TOKEN_ENV_VAR
 } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { normalizeBaseUrl } from '../network/http.js';
 import { writeLine } from '../core/io.js';
 
+const SUPPORTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd', 'fish']);
+
+function psSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function posixSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+function posixDoubleQuote(value) {
+  return `"${String(value).replace(/[\\"$`!]/g, '\\$&')}"`;
+}
+
+function cmdDoubleQuote(value) {
+  return `"${String(value).replace(/"/g, '""').replace(/%/g, '%%')}"`;
+}
+
 export function envCommand(args, io) {
-  const subcommand = args[0] ?? 'help';
-  if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h' || subcommand.startsWith('-') || hasFlag(args, '--help') || hasFlag(args, '-h')) {
+  const isExampleFlag = hasFlag(args, '--example');
+  const subcommand = isExampleFlag ? 'example' : (args[0] ?? 'help');
+  if (!isExampleFlag && (subcommand === 'help' || subcommand === '--help' || subcommand === '-h' || subcommand.startsWith('-') || hasFlag(args, '--help') || hasFlag(args, '-h'))) {
     if (hasFlag(args, '--json')) {
       writeLine(io.stdout, JSON.stringify({
         schemaVersion: '1',
@@ -27,16 +46,27 @@ export function envCommand(args, io) {
       return 0;
     }
     writeLine(io.stdout, 'Env commands:');
-    writeLine(io.stdout, `  ${COMMAND_NAME} env example [--shell bash|powershell|cmd] [--base-url <url>] [--json]`);
+    writeLine(io.stdout, `  ${COMMAND_NAME} env example [--shell bash|zsh|fish|powershell|cmd] [--base-url <url>] [--json]`);
+    return 0;
+  }
+  if (hasFlag(args, '--help') || hasFlag(args, '-h')) {
+    writeLine(io.stdout, 'Env commands:');
+    writeLine(io.stdout, `  ${COMMAND_NAME} env example [--shell bash|zsh|fish|powershell|cmd] [--base-url <url>] [--json]`);
     return 0;
   }
   if (subcommand !== 'example') {
     throw new UsageError(`Unknown env command: ${subcommand}`);
   }
 
-  const baseUrl = normalizeBaseUrl(baseUrlOption(args.slice(1), io.env));
+  const optionSlice = isExampleFlag ? args.filter((a) => a !== '--example') : args.slice(1);
+  const baseUrl = assertServiceOrigin(baseUrlOption(optionSlice, io.env));
   const outputJson = hasFlag(args, '--json');
-  const shell = optionValue(args, '--shell') ?? (process.platform === 'win32' ? 'powershell' : 'bash');
+  const rawShell = optionValue(args, '--shell') ?? (process.platform === 'win32' ? 'powershell' : 'bash');
+  const shell = rawShell.toLowerCase();
+  if (!SUPPORTED_SHELLS.has(shell)) {
+    throw new UsageError(`Unsupported --shell "${rawShell}". Supported shells: bash, sh, zsh, fish, powershell, pwsh, cmd.`);
+  }
+
   const placeholder = '<paste-token-from-your-secret-store>';
   const payload = {
     XMEMO_URL: baseUrl,
@@ -53,30 +83,22 @@ export function envCommand(args, io) {
     return 0;
   }
 
-  if (shell === 'powershell') {
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('XMEMO_URL', '${baseUrl}', 'User')`);
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('XMEMO_BASE_URL', '${baseUrl}', 'User')`);
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('MEMORY_OS_URL', '${baseUrl}', 'User')`);
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('MEMORY_OS_BASE_URL', '${baseUrl}', 'User')`);
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('${TOKEN_ENV_VAR}', '${placeholder}', 'User')`);
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('${AGENT_ID_ENV_VAR}', '<agent-family>', 'User')`);
-    writeLine(io.stdout, `[Environment]::SetEnvironmentVariable('${AGENT_INSTANCE_ENV_VAR}', '<stable-random-id-for-this-local-agent>', 'User')`);
+  if (shell === 'powershell' || shell === 'pwsh') {
+    for (const [key, val] of Object.entries(payload)) {
+      writeLine(io.stdout, `[Environment]::SetEnvironmentVariable(${psSingleQuote(key)}, ${psSingleQuote(val)}, 'User')`);
+    }
   } else if (shell === 'cmd') {
-    writeLine(io.stdout, `setx XMEMO_URL "${baseUrl}"`);
-    writeLine(io.stdout, `setx XMEMO_BASE_URL "${baseUrl}"`);
-    writeLine(io.stdout, `setx MEMORY_OS_URL "${baseUrl}"`);
-    writeLine(io.stdout, `setx MEMORY_OS_BASE_URL "${baseUrl}"`);
-    writeLine(io.stdout, `setx ${TOKEN_ENV_VAR} "${placeholder}"`);
-    writeLine(io.stdout, `setx ${AGENT_ID_ENV_VAR} "<agent-family>"`);
-    writeLine(io.stdout, `setx ${AGENT_INSTANCE_ENV_VAR} "<stable-random-id-for-this-local-agent>"`);
+    for (const [key, val] of Object.entries(payload)) {
+      writeLine(io.stdout, `setx ${key} ${cmdDoubleQuote(val)}`);
+    }
+  } else if (shell === 'fish') {
+    for (const [key, val] of Object.entries(payload)) {
+      writeLine(io.stdout, `set -gx ${key} ${posixSingleQuote(val)}`);
+    }
   } else {
-    writeLine(io.stdout, `export XMEMO_URL="${baseUrl}"`);
-    writeLine(io.stdout, `export XMEMO_BASE_URL="${baseUrl}"`);
-    writeLine(io.stdout, `export MEMORY_OS_URL="${baseUrl}"`);
-    writeLine(io.stdout, `export MEMORY_OS_BASE_URL="${baseUrl}"`);
-    writeLine(io.stdout, `export ${TOKEN_ENV_VAR}="${placeholder}"`);
-    writeLine(io.stdout, `export ${AGENT_ID_ENV_VAR}="<agent-family>"`);
-    writeLine(io.stdout, `export ${AGENT_INSTANCE_ENV_VAR}="<stable-random-id-for-this-local-agent>"`);
+    for (const [key, val] of Object.entries(payload)) {
+      writeLine(io.stdout, `export ${key}=${posixDoubleQuote(val)}`);
+    }
   }
   return 0;
 }
@@ -109,4 +131,3 @@ export function writePrivacy(io, options = {}) {
   writeLine(io.stdout, '- Legacy `token set` plaintext storage requires explicit --allow-plaintext.');
   writeLine(io.stdout, '- npm publishing is restricted by package.json files whitelist.');
 }
-

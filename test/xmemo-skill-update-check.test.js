@@ -41,11 +41,12 @@ function runSkill(args, env = {}) {
     delete baseEnv.CI;
     delete baseEnv.XMEMO_NO_UPDATE_CHECK;
 
+    const baseUrlIdx = args.indexOf('--base-url');
     const child = spawn(process.execPath, [skillScript, ...args], {
       cwd: repoRoot,
       env: {
         ...baseEnv,
-        XMEMO_TRUSTED_ORIGIN: args[args.indexOf('--base-url') + 1],
+        ...(baseUrlIdx >= 0 ? { XMEMO_TRUSTED_ORIGIN: args[baseUrlIdx + 1] } : {}),
         ...env,
       },
     });
@@ -174,7 +175,10 @@ test('update-check exports constants and semver parser/comparator', () => {
 });
 
 test('isUpdateCheckDisabled respects environment variables', () => {
-  const origEnv = { ...process.env };
+  const savedEnv = new Map([
+    ['XMEMO_NO_UPDATE_CHECK', process.env.XMEMO_NO_UPDATE_CHECK],
+    ['CI', process.env.CI],
+  ]);
   try {
     delete process.env.XMEMO_NO_UPDATE_CHECK;
     delete process.env.CI;
@@ -199,7 +203,13 @@ test('isUpdateCheckDisabled respects environment variables', () => {
     process.env.CI = 'false';
     assert.equal(isUpdateCheckDisabled(), false);
   } finally {
-    process.env = origEnv;
+    for (const [key, val] of savedEnv.entries()) {
+      if (val === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = val;
+      }
+    }
   }
 });
 
@@ -578,7 +588,7 @@ test('other commands do not perform update checks', async () => {
   }
 });
 
-test('online read-only smoke check against xmemo.dev (skipped in offline CI)', { skip: !process.env.ONLINE_SMOKE && !!process.env.CI }, async () => {
+test('online read-only smoke check against xmemo.dev (skipped unless ONLINE_SMOKE=1)', { skip: process.env.ONLINE_SMOKE !== '1' }, async () => {
   const res = await runSkill(['version', '--check', '--json']);
   assert.equal(res.code, 0);
   const parsed = JSON.parse(res.stdout);

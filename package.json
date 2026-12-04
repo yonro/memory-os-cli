@@ -13,8 +13,6 @@
   "files": [
     "bin",
     "docs/assets",
-    "scripts",
-    "!scripts/build-skill-npm-package.mjs",
     "src",
     "README.md",
     "README_CN.md",
@@ -23,12 +21,12 @@
   "scripts": {
     "lint": "node scripts/check-js.mjs",
     "test": "node scripts/run-tests.mjs",
-    "pack:dry-run": "npm pack --dry-run",
+    "pack:dry-run": "node scripts/verify-cli-pack.mjs",
     "release:check": "node scripts/check-release-version.mjs",
-    "prepublishOnly": "npm run release:check && npm run lint && npm test && npm run pack:dry-run"
+    "prepublishOnly": "node scripts/check-release-version.mjs --channel cli && npm run lint && npm test && npm run pack:dry-run"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.22.0"
   },
   "publishConfig": {
     "access": "public",

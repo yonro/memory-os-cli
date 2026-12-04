@@ -1,4 +1,5 @@
 import { baseUrlOption } from '../network/base-url.js';
+import { assertServiceOrigin } from './client.js';
 import { ConfirmationRequiredError } from './errors.js';
 
 class LocalPreflightComplete extends Error {}
@@ -16,7 +17,7 @@ export async function preflightServiceHandler(handler, args, io) {
     stderr: { write() {} }
   });
   const context = {
-    baseUrl: baseUrlOption(args, io.env ?? {}),
+    baseUrl: assertServiceOrigin(baseUrlOption(args, io.env ?? {})),
     signal: io.signal,
     client: { request() { throw new LocalPreflightComplete(); } }
   };

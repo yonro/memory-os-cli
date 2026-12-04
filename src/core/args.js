@@ -6,18 +6,33 @@ export function sameMajorMinor(left, right) {
   return leftParts[0] === rightParts[0] && leftParts[1] === rightParts[1];
 }
 
+export function optionsBeforeTerminator(args) {
+  const endIndex = args.indexOf('--');
+  return endIndex === -1 ? args : args.slice(0, endIndex);
+}
+
 export function optionValue(args, name) {
-  const index = args.indexOf(name);
-  if (index === -1) {
-    return null;
+  const searchArgs = optionsBeforeTerminator(args);
+  const eqPrefix = `${name}=`;
+  for (let index = 0; index < searchArgs.length; index += 1) {
+    const token = searchArgs[index];
+    if (token.startsWith(eqPrefix)) {
+      const inlineValue = token.slice(eqPrefix.length);
+      if (!inlineValue) {
+        throw new UsageError(`Option ${name} requires a value.`);
+      }
+      return inlineValue;
+    }
+    if (token === name) {
+      const value = searchArgs[index + 1];
+      if (!value || value.startsWith('--') || /^-[A-Za-z]$/.test(value)) {
+        throw new UsageError(`Option ${name} requires a value.`);
+      }
+      return value;
+    }
   }
 
-  const value = args[index + 1];
-  if (!value || value.startsWith('--')) {
-    throw new UsageError(`Option ${name} requires a value.`);
-  }
-
-  return value;
+  return null;
 }
 
 export function stringValue(source, keys) {
@@ -47,12 +62,21 @@ export function valueAtPath(source, keys) {
 }
 
 export function hasFlag(args, name) {
-  return args.includes(name);
+  return optionsBeforeTerminator(args).includes(name);
+}
+
+export function hasOption(args, name) {
+  const eqPrefix = `${name}=`;
+  return optionsBeforeTerminator(args).some((token) => token === name || token.startsWith(eqPrefix));
 }
 
 export function parsePositiveInteger(value, name) {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  const parsed = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && /^\d+$/.test(value.trim())
+      ? Number(value.trim())
+      : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new UsageError(`${name} must be a positive integer.`);
   }
   return parsed;

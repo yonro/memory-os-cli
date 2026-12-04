@@ -9,7 +9,8 @@ import { createHash } from 'node:crypto';
 import { hasFlag, optionValue } from '../core/args.js';
 import { CLI_VERSION, COMMAND_NAME } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { writeLine } from '../core/io.js';
+import { readLineFromStdin, writeLine } from '../core/io.js';
+import { assertRealAncestorWithinRoot, sanitizeSubprocessEnv, spawnSafeProcess, userHome } from '../core/runtime.js';
 import {
   PINNED_SKILL_VERSION,
   PINNED_SKILL_INTEGRITY,
@@ -25,10 +26,6 @@ import { resolveTargetClients } from '../core/target-resolver.js';
 
 const DEFAULT_INSTALL_DIR = 'xmemo-skill';
 const STRICT_SEMVER_REGEX = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
-
-function userHome(env) {
-  return env?.USERPROFILE || env?.HOME || os.homedir();
-}
 
 function extractPositionalArgs(args, optionsWithValues = []) {
   const positionals = [];
@@ -47,30 +44,6 @@ function extractPositionalArgs(args, optionsWithValues = []) {
     }
   }
   return positionals;
-}
-
-async function readLineFromStdin(stdin) {
-  if (!stdin) return '';
-  if (!stdin._asyncIterator) {
-    if (typeof stdin[Symbol.asyncIterator] !== 'function') return '';
-    stdin._asyncIterator = stdin[Symbol.asyncIterator]();
-    stdin._buffer = '';
-  }
-  while (true) {
-    const nl = stdin._buffer.indexOf('\n');
-    if (nl !== -1) {
-      const line = stdin._buffer.slice(0, nl);
-      stdin._buffer = stdin._buffer.slice(nl + 1);
-      return line.replace(/\r$/, '');
-    }
-    const { value, done } = await stdin._asyncIterator.next();
-    if (done) {
-      const line = stdin._buffer;
-      stdin._buffer = '';
-      return line.replace(/\r$/, '');
-    }
-    stdin._buffer += typeof value === 'string' ? value : value?.toString('utf8') ?? '';
-  }
 }
 
 export function computeTarballIntegrity(buffer) {
@@ -94,17 +67,17 @@ export function verifyTarballIntegrity(tarballBufferOrPath, expectedIntegrity = 
 
 export async function isXMemoSkillDirectory(targetDir) {
   try {
-    const stat = await fs.stat(targetDir).catch(() => null);
-    if (!stat || !stat.isDirectory()) return false;
+    const stat = await fs.lstat(targetDir).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
     const base = path.basename(targetDir);
-    if (base !== 'xmemo-memory' && base !== 'xmemo-skill') {
+    if (base !== 'xmemo-memory' && base !== 'xmemo-skill' && base !== 'xmemo') {
       return false;
     }
     const skillMdPath = path.join(targetDir, 'SKILL.md');
     const skillScriptPath = path.join(targetDir, 'scripts', 'xmemo-skill.mjs');
     const [hasScript, hasMd] = await Promise.all([
-      fs.stat(skillScriptPath).then((s) => s.isFile()).catch(() => false),
-      fs.stat(skillMdPath).then((s) => s.isFile()).catch(() => false)
+      fs.lstat(skillScriptPath).then((s) => !s.isSymbolicLink() && s.isFile()).catch(() => false),
+      fs.lstat(skillMdPath).then((s) => !s.isSymbolicLink() && s.isFile()).catch(() => false)
     ]);
     if (!hasScript && !hasMd) return false;
     if (hasMd) {
@@ -261,9 +234,47 @@ export async function skillInstall(args, io) {
   throw new UsageError('No matching client detected; specify --client <id> (or --dir <path>).');
 }
 
+async function assertSafeSkillDirectoryTarget(target, cwd, env, force) {
+  if (target === path.parse(target).root) {
+    throw new UsageError('Refusing to install a skill into the filesystem root.');
+  }
+  const resolvedCwd = path.resolve(cwd);
+  const resolvedHome = path.resolve(userHome(env));
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (norm(target) === norm(resolvedHome)) {
+    throw new UsageError(`Refusing to install skill directly into the user home directory: ${target}`);
+  }
+  const relCwd = path.relative(norm(target), norm(resolvedCwd));
+  if (relCwd === '' || (!relCwd.startsWith('..') && !path.isAbsolute(relCwd))) {
+    throw new UsageError(`Refusing to install skill into the current working directory or its ancestor: ${target}`);
+  }
+  const lstat = await fs.lstat(target).catch(() => null);
+  if (lstat) {
+    if (lstat.isSymbolicLink()) {
+      throw new UsageError(`Refusing to install skill into a symbolic link target: ${target}`);
+    }
+    if (lstat.isDirectory()) {
+      if (fsSync.existsSync(path.join(target, '.git'))) {
+        throw new UsageError(`Refusing to overwrite a Git repository root: ${target}`);
+      }
+      if (force) {
+        const entries = await fs.readdir(target);
+        if (entries.length > 0) {
+          const hasSkillMd = fsSync.existsSync(path.join(target, 'SKILL.md'));
+          const hasSkillScript = fsSync.existsSync(path.join(target, 'scripts', 'xmemo-skill.mjs'));
+          if (!hasSkillMd && !hasSkillScript) {
+            throw new UsageError(`Refusing to overwrite non-empty directory "${target}" with --force because it is not an XMemo skill directory.`);
+          }
+        }
+      }
+    }
+  }
+}
+
 async function directorySkillInstall(options, cwd, io) {
   const rawTarget = options.dir ?? io.env?.XMEMO_SKILL_DIR ?? DEFAULT_INSTALL_DIR;
   const target = path.resolve(cwd, rawTarget);
+  await assertSafeSkillDirectoryTarget(target, cwd, io.env, options.force);
 
   let fromInfo = null;
   if (options.from) {
@@ -674,9 +685,16 @@ async function clientSkillInstall(options, cwd, io) {
     }
   }
 
-  // Pre-install checks: existing directories and versions
+  // Pre-install checks: target safety, existing directories, and versions
   for (const t of targets) {
-    const stat = await fs.stat(t.target).catch(() => null);
+    await assertSafeSkillDirectoryTarget(t.target, cwd, io.env, options.force);
+    if (options.project) {
+      await assertRealAncestorWithinRoot(t.target, cwd, 'project skill directory');
+    }
+    const stat = await fs.lstat(t.target).catch(() => null);
+    if (stat?.isSymbolicLink()) {
+      throw new UsageError(`Refusing symbolic link skill target: "${t.target}"`);
+    }
     if (stat) {
       t.exists = true;
       t.existingVersion = await extractSkillVersionFromDirectory(t.target);
@@ -770,7 +788,7 @@ async function clientSkillInstall(options, cwd, io) {
         command = process.execPath;
         baseCmdArgs = [fromInfo.binPath, 'install'];
       } else {
-        const npmRunner = resolveNpmRunner();
+        const npmRunner = resolveNpmRunner(io.env);
         if (!npmRunner) {
           throw new UsageError('npm is not installed or not available on PATH. Use --from <dir|tgz> to install offline.');
         }
@@ -780,7 +798,7 @@ async function clientSkillInstall(options, cwd, io) {
     } else {
       sourceType = 'npm';
       networkUsed = true;
-      const npmRunner = resolveNpmRunner();
+      const npmRunner = resolveNpmRunner(io.env);
       if (!npmRunner) {
         throw new UsageError('npm is not installed or not available on PATH. Use --from <dir|tgz> to install offline.');
       }
@@ -1016,6 +1034,18 @@ export async function skillStatus(args, io) {
 
 export async function skillRemove(args, io) {
   const optionsWithValues = ['--client'];
+  const allowedFlags = new Set(['--project', '--yes', '-y', '--dry-run', '--preview', '--json']);
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === '--') break;
+    if (optionsWithValues.includes(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-') && !allowedFlags.has(token)) {
+      throw new UsageError(`Unknown skill remove option: ${token}`);
+    }
+  }
   const positionals = extractPositionalArgs(args, optionsWithValues);
   if (positionals.length > 0) {
     throw new UsageError(`Unexpected arguments for skill remove: ${positionals.join(', ')}.`);
@@ -1047,7 +1077,8 @@ export async function skillRemove(args, io) {
 
   const cwd = io.cwd ?? process.cwd();
   const isJson = hasFlag(args, '--json');
-  const yes = hasFlag(args, '--yes');
+  const yes = hasFlag(args, '--yes') || hasFlag(args, '-y');
+  const dryRun = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
 
   if (client.skill?.kind === 'native') {
     const bin = client.skill?.bin ?? client.id;
@@ -1064,6 +1095,7 @@ export async function skillRemove(args, io) {
       if (isJson) {
         writeLine(io.stdout, JSON.stringify({
           ok: true,
+          dryRun: dryRun || undefined,
           removed: false,
           client: client.id,
           reason: 'not_installed'
@@ -1077,6 +1109,22 @@ export async function skillRemove(args, io) {
     const removeBinary = 'clawhub';
     const removeCmd = [removeBinary, 'uninstall', ref];
     const removeCmdStr = removeCmd.join(' ');
+
+    if (dryRun) {
+      if (isJson) {
+        writeLine(io.stdout, JSON.stringify({
+          ok: true,
+          dryRun: true,
+          removed: false,
+          wouldRemove: true,
+          client: client.id,
+          command: removeCmd
+        }, null, 2));
+        return 0;
+      }
+      writeLine(io.stdout, `[dry-run] Would remove XMemo skill for ${client.label} via "${removeCmdStr}".`);
+      return 0;
+    }
 
     let clawhubAvailable = false;
     try {
@@ -1153,8 +1201,15 @@ export async function skillRemove(args, io) {
   }
 
   const targetPath = path.resolve(client.skillDir(io.env, { project, cwd }));
+  await assertSafeSkillDirectoryTarget(targetPath, cwd, io.env, false);
+  if (project) {
+    await assertRealAncestorWithinRoot(targetPath, cwd, 'project skill directory');
+  }
 
-  const stat = await fs.stat(targetPath).catch(() => null);
+  const stat = await fs.lstat(targetPath).catch(() => null);
+  if (stat?.isSymbolicLink()) {
+    throw new UsageError(`Refusing to remove symbolic link skill target: "${targetPath}"`);
+  }
   if (!stat || !stat.isDirectory()) {
     if (isJson) {
       writeLine(io.stdout, JSON.stringify({
@@ -1174,6 +1229,22 @@ export async function skillRemove(args, io) {
   const isSkill = await isXMemoSkillDirectory(targetPath);
   if (!isSkill) {
     throw new UsageError(`Refusing to remove "${targetPath}": not an XMemo skill folder.`);
+  }
+
+  if (dryRun) {
+    if (isJson) {
+      writeLine(io.stdout, JSON.stringify({
+        ok: true,
+        dryRun: true,
+        removed: false,
+        wouldRemove: true,
+        client: client.id,
+        target: targetPath
+      }, null, 2));
+      return 0;
+    }
+    writeLine(io.stdout, `[dry-run] Would remove XMemo skill for ${client.label} from ${targetPath}.`);
+    return 0;
   }
 
   // Consent prompt
@@ -1219,7 +1290,7 @@ export async function skillRemove(args, io) {
 }
 
 function parseInstallOptions(args) {
-  const flags = new Set(['--dry-run', '--force', '--json', '--yes', '--project', '--global', '--all']);
+  const flags = new Set(['--dry-run', '--preview', '--force', '--json', '--yes', '-y', '--project', '--global', '--all']);
   const optionsWithValues = ['--client', '--dir', '--target', '--version', '--from', '--integrity'];
   const seen = new Set();
   let client = null;
@@ -1230,6 +1301,21 @@ function parseInstallOptions(args) {
 
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
+    if (token === '--') break;
+    const eqIdx = token.startsWith('--') ? token.indexOf('=') : -1;
+    if (eqIdx !== -1) {
+      const flagName = token.slice(0, eqIdx);
+      if (!optionsWithValues.includes(flagName)) throw new UsageError(`Unknown skill install option: ${flagName}`);
+      if (seen.has(flagName)) throw new UsageError(`Duplicate option: ${flagName}.`);
+      const val = optionValue(args, flagName);
+      if (flagName === '--client') client = val;
+      if (flagName === '--dir' || flagName === '--target') dir = val;
+      if (flagName === '--version') version = val;
+      if (flagName === '--from') from = val;
+      if (flagName === '--integrity') integrity = val;
+      seen.add(flagName);
+      continue;
+    }
     if (optionsWithValues.includes(token)) {
       if (seen.has(token)) throw new UsageError(`Duplicate option: ${token}.`);
       const val = optionValue(args, token);
@@ -1264,9 +1350,9 @@ function parseInstallOptions(args) {
     project: hasFlag(args, '--project'),
     global: hasFlag(args, '--global'),
     all: hasFlag(args, '--all'),
-    dryRun: hasFlag(args, '--dry-run'),
+    dryRun: hasFlag(args, '--dry-run') || hasFlag(args, '--preview'),
     force: hasFlag(args, '--force'),
-    yes: hasFlag(args, '--yes'),
+    yes: hasFlag(args, '--yes') || hasFlag(args, '-y'),
     json: hasFlag(args, '--json')
   };
 }
@@ -1334,15 +1420,13 @@ export function sanitizeEnv(baseEnv) {
   if (!env.SystemRoot && process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
   if (!env.ComSpec && process.env.ComSpec) env.ComSpec = process.env.ComSpec;
 
-  for (const key of Object.keys(env)) {
+  const cleaned = sanitizeSubprocessEnv(env);
+  for (const key of Object.keys(cleaned)) {
     if (key.startsWith('XMEMO_') && key !== 'XMEMO_SKILL_DIR') {
-      delete env[key];
+      delete cleaned[key];
     }
   }
-  delete env.XMEMO_KEY;
-  delete env.XMEMO_TOKEN;
-  delete env.XMEMO_API_KEY;
-  return env;
+  return cleaned;
 }
 
 function resolveNpmRunner(env = process.env) {
@@ -1366,42 +1450,20 @@ function resolveNpmRunner(env = process.env) {
     if (appDataNpmCli && fsSync.existsSync(appDataNpmCli)) {
       return { command: process.execPath, prefixArgs: [appDataNpmCli] };
     }
+    const dirs = String(pathVal ?? process.env.Path ?? process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+    for (const dir of dirs) {
+      const candidate = path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+      if (fsSync.existsSync(candidate)) {
+        return { command: process.execPath, prefixArgs: [candidate] };
+      }
+    }
     return null;
   }
   return { command: 'npm', prefixArgs: [] };
 }
 
 export async function executeSubprocess(command, args, io, env, cwd) {
-  const spawnFn = io.spawn ?? spawn;
-  return await new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawnFn(command, args, {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        shell: false,
-        env,
-        cwd
-      });
-    } catch (err) {
-      return reject(err);
-    }
-
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
-    child.on('error', (err) => {
-      reject(err);
-    });
-    child.on('close', (code) => {
-      resolve({ code: code ?? 0, stdout, stderr });
-    });
-  });
+  return await spawnSafeProcess(command, args, io, { env, cwd, stream: false, allowSecretEnv: false });
 }
 
 function extractJsonReport(stdout) {

@@ -1,66 +1,153 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-
 import {
   AGENT_INSTANCE_ENV_VAR,
-  LEGACY_MCP_SERVER_NAMES,
   MCP_SERVER_NAME,
   TOKEN_ENV_VAR
 } from '../../core/constants.js';
 import { UsageError } from '../../core/errors.js';
 import {
-  bestEffortChmod,
+  atomicWriteFile,
+  escapeTomlString,
   readTextIfExists
 } from '../../core/runtime.js';
+import { knownMcpServerNames } from '../core/names.js';
 import { envReferenceIdentity } from '../identity/device.js';
 
-export function hermesYamlSnippet(mcpUrl, identity = envReferenceIdentity('hermes')) {
-  return `mcp_servers:
-  ${MCP_SERVER_NAME}:
-    command: npx
-    args:
-      - -y
-      - mcp-remote
-      - ${mcpUrl}
-      - --header
-      - "Authorization:Bearer \${${TOKEN_ENV_VAR}}"
-      - --header
-      - "X-Memory-OS-Agent-ID:${identity.agentId}"
-      - --header
-      - "X-Memory-OS-Agent-Instance-ID:\${${AGENT_INSTANCE_ENV_VAR}}"
-    env:
-      ${TOKEN_ENV_VAR}: "\${env:${TOKEN_ENV_VAR}}"
-      ${AGENT_INSTANCE_ENV_VAR}: "${identity.agentInstanceId}"
-`;
+function quoteYamlScalar(value) {
+  return `"${escapeTomlString(String(value ?? ''))}"`;
 }
 
-export async function removeHermesMcpConfig(configPath, options = {}) {
-  const existing = await readTextIfExists(configPath);
-  if (existing.trim().length === 0) {
-    return { removed: false, reason: 'missing' };
+function buildIndentedServerEntry(mcpUrl, identity, baseIndent = 2) {
+  const pad = (level) => ' '.repeat(baseIndent * level);
+  const step = Math.max(2, baseIndent);
+  const p1 = ' '.repeat(baseIndent);
+  const p2 = ' '.repeat(baseIndent + step);
+  const p3 = ' '.repeat(baseIndent + step * 2);
+  const resolvedIdentity = identity ?? envReferenceIdentity('hermes');
+  return `${p1}${MCP_SERVER_NAME}:
+${p2}command: npx
+${p2}args:
+${p3}- -y
+${p3}- mcp-remote
+${p3}- ${quoteYamlScalar(mcpUrl)}
+${p3}- --header
+${p3}- "Authorization:Bearer \${${TOKEN_ENV_VAR}}"
+${p3}- --header
+${p3}- ${quoteYamlScalar(`X-Memory-OS-Agent-ID:${resolvedIdentity.agentId}`)}
+${p3}- --header
+${p3}- "X-Memory-OS-Agent-Instance-ID:\${${AGENT_INSTANCE_ENV_VAR}}"
+${p2}env:
+${p3}${TOKEN_ENV_VAR}: "\${env:${TOKEN_ENV_VAR}}"
+${p3}${AGENT_INSTANCE_ENV_VAR}: ${quoteYamlScalar(resolvedIdentity.agentInstanceId)}`;
+}
+
+export function hermesYamlSnippet(mcpUrl, identity = envReferenceIdentity('hermes')) {
+  return `mcp_servers:\n${buildIndentedServerEntry(mcpUrl, identity, 2)}\n`;
+}
+
+function stripYamlLineComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inDouble) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && line[i + 1] === "'") { i += 1; continue; }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function indentOfContent(line) {
+  const withoutComment = stripYamlLineComment(line);
+  if (!withoutComment.trim()) return null;
+  const match = withoutComment.match(/^(\s*)\S/);
+  return match ? match[1].length : null;
+}
+
+function findMcpServersSection(lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripYamlLineComment(lines[i]).trimEnd();
+    const match = clean.match(/^(\s*)mcp_servers:\s*(.*)$/);
+    if (match && match[1].length === 0) {
+      return { index: i, trailing: match[2].trim() };
+    }
+  }
+  return null;
+}
+
+function matchesYamlServerKey(cleanTrim, name) {
+  for (const candidate of [name, `"${name}"`, `'${name}'`]) {
+    if (cleanTrim === `${candidate}:` || cleanTrim.startsWith(`${candidate}: `) || cleanTrim.startsWith(`${candidate}:\t`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasHermesYamlMcpServer(content) {
+  const lines = content.split(/\r?\n/);
+  const section = findMcpServersSection(lines);
+  if (!section || section.trailing) return false;
+  const names = knownMcpServerNames();
+  let childIndent = null;
+  for (let i = section.index + 1; i < lines.length; i += 1) {
+    const indent = indentOfContent(lines[i]);
+    if (indent === null) continue;
+    if (indent === 0) break;
+    if (childIndent === null) childIndent = indent;
+    if (indent === childIndent) {
+      const cleanTrim = stripYamlLineComment(lines[i]).trim();
+      if (names.some((name) => matchesYamlServerKey(cleanTrim, name))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function removeFromLines(lines, names) {
+  const section = findMcpServersSection(lines);
+  if (!section) {
+    return { removed: false, reason: 'not-found', lines };
+  }
+  if (section.trailing && section.trailing !== '{}' && section.trailing !== 'null' && section.trailing !== '~') {
+    if (/[\{\[]/.test(section.trailing)) {
+      return { removed: false, reason: 'manual-edit-required', lines };
+    }
+  }
+  if (section.trailing === '{}' || section.trailing === 'null' || section.trailing === '~') {
+    return { removed: false, reason: 'not-found', lines };
   }
 
-  const names = [MCP_SERVER_NAME, ...LEGACY_MCP_SERVER_NAMES];
-  const lines = existing.split(/\r?\n/);
-  const mcpIndex = lines.findIndex((line) => line.trim().startsWith('mcp_servers:'));
-  if (mcpIndex === -1) {
-    return { removed: false, reason: 'not-found' };
+  let serverBaseIndent = null;
+  for (let i = section.index + 1; i < lines.length; i += 1) {
+    const ind = indentOfContent(lines[i]);
+    if (ind === null) continue;
+    if (ind === 0) break;
+    serverBaseIndent = ind;
+    break;
   }
-
-  if (isFlowStyleMcpServersLine(lines[mcpIndex])) {
-    return { removed: false, reason: 'manual-edit-required' };
-  }
-
-  const serverBaseIndent = indentOf(lines[mcpIndex + 1]);
   if (serverBaseIndent === null) {
-    return { removed: false, reason: 'not-found' };
+    return { removed: false, reason: 'not-found', lines };
   }
 
+  const working = [...lines];
   let removed = false;
-  let index = mcpIndex + 1;
-  while (index < lines.length) {
-    const line = lines[index];
-    const lineIndent = indentOf(line);
+  let existingNamesFound = [];
+  let index = section.index + 1;
+  while (index < working.length) {
+    const lineIndent = indentOfContent(working[index]);
     if (lineIndent === null) {
       index += 1;
       continue;
@@ -69,23 +156,21 @@ export async function removeHermesMcpConfig(configPath, options = {}) {
       break;
     }
     if (lineIndent === serverBaseIndent) {
-      const match = names.find((name) => line.trim() === `${name}:` || line.trim().startsWith(`${name}:`));
-      if (match) {
-        if (hasUnbalancedFlow(line)) {
-          return { removed: false, reason: 'manual-edit-required' };
+      const cleanTrim = stripYamlLineComment(working[index]).trim();
+      const matchedName = names.find((name) => matchesYamlServerKey(cleanTrim, name));
+      if (matchedName) {
+        if (hasUnbalancedFlow(stripYamlLineComment(working[index]))) {
+          return { removed: false, reason: 'manual-edit-required', lines };
         }
+        existingNamesFound.push(matchedName);
         const start = index;
         let end = index + 1;
-        for (; end < lines.length; end += 1) {
-          const nextIndent = indentOf(lines[end]);
-          if (nextIndent === null) {
-            continue;
-          }
-          if (nextIndent <= serverBaseIndent) {
-            break;
-          }
+        for (; end < working.length; end += 1) {
+          const nextIndent = indentOfContent(working[end]);
+          if (nextIndent === null) continue;
+          if (nextIndent <= serverBaseIndent) break;
         }
-        lines.splice(start, end - start);
+        working.splice(start, end - start);
         removed = true;
         index = start;
         continue;
@@ -94,21 +179,26 @@ export async function removeHermesMcpConfig(configPath, options = {}) {
     index += 1;
   }
 
-  if (!removed) {
-    return { removed: false, reason: 'not-found' };
+  return { removed, reason: removed ? null : 'not-found', lines: working, existingNamesFound, serverBaseIndent };
+}
+
+export async function removeHermesMcpConfig(configPath, options = {}) {
+  const existing = await readTextIfExists(configPath);
+  if (existing.trim().length === 0) {
+    return { removed: false, reason: 'missing' };
+  }
+
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
+  const result = removeFromLines(existing.split(/\r?\n/), knownMcpServerNames());
+  if (!result.removed) {
+    return { removed: false, reason: result.reason };
   }
 
   if (!options.preview) {
-    const updated = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-    await fs.writeFile(configPath, updated ? `${updated}\n` : '', { mode: 0o600 });
-    await bestEffortChmod(configPath, 0o600);
+    const updated = result.lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\n/g, eol);
+    await atomicWriteFile(configPath, updated ? `${updated}${eol}` : '', { mode: 0o600, followSymlink: true });
   }
   return { removed: true };
-}
-
-function isFlowStyleMcpServersLine(line) {
-  const afterKey = line.split('mcp_servers:')[1] ?? '';
-  return /[\{\[]/.test(afterKey);
 }
 
 function hasUnbalancedFlow(line) {
@@ -128,51 +218,61 @@ function hasUnbalancedFlow(line) {
   return depth !== 0;
 }
 
-function indentOf(line) {
-  const match = line.match(/^(\s*)\S/);
-  if (!match) {
-    return null;
-  }
-  return match[1].length;
-}
-
 export async function mergeHermesMcpConfig(configPath, mcpUrl, identity, force = false) {
   const existing = await readTextIfExists(configPath);
-
-  if (existing.includes(`${MCP_SERVER_NAME}:`) || existing.includes('memory_os:') || existing.includes('memory-os:')) {
-    if (!force) {
-      throw new UsageError(`MCP config already contains ${MCP_SERVER_NAME} in mcp_servers. Edit ${configPath} manually to avoid duplicate server definitions, or use --force to overwrite.`);
-    }
-    throw new UsageError(`--force overwrite is not yet supported for Hermes YAML configs. Edit ${configPath} manually.`);
-  }
-
-  await fs.mkdir(path.dirname(configPath), { recursive: true, mode: 0o700 });
+  const eol = existing.includes('\r\n') ? '\r\n' : '\n';
 
   if (existing.trim().length === 0) {
-    await fs.writeFile(configPath, hermesYamlSnippet(mcpUrl, identity), { mode: 0o600 });
-  } else if (existing.includes('mcp_servers:')) {
-    const replacement = `mcp_servers:
-  ${MCP_SERVER_NAME}:
-    command: npx
-    args:
-      - -y
-      - mcp-remote
-      - ${mcpUrl}
-      - --header
-      - "Authorization:Bearer \${${TOKEN_ENV_VAR}}"
-      - --header
-      - "X-Memory-OS-Agent-ID:${identity.agentId}"
-      - --header
-      - "X-Memory-OS-Agent-Instance-ID:\${${AGENT_INSTANCE_ENV_VAR}}"
-    env:
-      ${TOKEN_ENV_VAR}: "\${env:${TOKEN_ENV_VAR}}"
-      ${AGENT_INSTANCE_ENV_VAR}: "${identity.agentInstanceId}"`;
-    const updated = existing.replace('mcp_servers:', replacement);
-    await fs.writeFile(configPath, updated, { mode: 0o600 });
-  } else {
-    const prefix = existing.endsWith('\n') ? '' : '\n';
-    await fs.appendFile(configPath, `${prefix}${hermesYamlSnippet(mcpUrl, identity)}`, { mode: 0o600 });
+    await atomicWriteFile(configPath, hermesYamlSnippet(mcpUrl, identity).replace(/\n/g, eol), { mode: 0o600, followSymlink: true });
+    return { written: true, configPath };
   }
-  await bestEffortChmod(configPath, 0o600);
-}
 
+  let lines = existing.split(/\r?\n/);
+  const removal = removeFromLines(lines, knownMcpServerNames());
+  if (removal.reason === 'manual-edit-required') {
+    throw new UsageError(`Flow-style mcp_servers in ${configPath} cannot be modified automatically. Edit ${configPath} manually.`);
+  }
+  if (removal.removed) {
+    const conflictingName = removal.existingNamesFound.find((n) => n !== MCP_SERVER_NAME);
+    if (conflictingName && !force) {
+      throw new UsageError(`MCP config already contains ${conflictingName} in mcp_servers. Edit ${configPath} manually to avoid duplicate server definitions, or use --force to overwrite.`);
+    }
+    try {
+      await atomicWriteFile(`${configPath}.bak`, existing, { mode: 0o600 });
+    } catch {}
+    lines = removal.lines;
+  }
+
+  const section = findMcpServersSection(lines);
+  if (section) {
+    if (section.trailing && section.trailing !== '{}' && section.trailing !== 'null' && section.trailing !== '~') {
+      throw new UsageError(`Flow-style mcp_servers in ${configPath} cannot be modified automatically. Edit ${configPath} manually.`);
+    }
+    let childIndent = removal.serverBaseIndent ?? null;
+    if (childIndent === null && !section.trailing) {
+      for (let i = section.index + 1; i < lines.length; i += 1) {
+        const ind = indentOfContent(lines[i]);
+        if (ind === null) continue;
+        if (ind === 0) break;
+        childIndent = ind;
+        break;
+      }
+    }
+    const effectiveIndent = childIndent ?? 2;
+    const entryLines = buildIndentedServerEntry(mcpUrl, identity, effectiveIndent).split('\n');
+    if (section.trailing === '{}' || section.trailing === 'null' || section.trailing === '~') {
+      const commentIdx = lines[section.index].indexOf('#');
+      const preservedComment = commentIdx !== -1 ? ` ${lines[section.index].slice(commentIdx).trim()}` : '';
+      lines[section.index] = `mcp_servers:${preservedComment}`;
+    }
+    lines.splice(section.index + 1, 0, ...entryLines);
+    const updated = `${lines.join('\n').replace(/\n*$/, '')}\n`.replace(/\n/g, eol);
+    await atomicWriteFile(configPath, updated, { mode: 0o600, followSymlink: true });
+    return { written: true, configPath };
+  }
+
+  const snippet = hermesYamlSnippet(mcpUrl, identity);
+  const merged = `${existing.replace(/\r?\n/g, '\n').trimEnd()}\n\n${snippet}`.replace(/\n/g, eol);
+  await atomicWriteFile(configPath, merged, { mode: 0o600, followSymlink: true });
+  return { written: true, configPath };
+}

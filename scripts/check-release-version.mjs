@@ -4,6 +4,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PINNED_SKILL_VERSION, PINNED_OPENCLAW_SKILL_VERSION } from '../src/core/pins.js';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function comparePrerelease(preA, preB) {
+  const partsA = preA.split('.');
+  const partsB = preB.split('.');
+  const len = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < len; i += 1) {
+    const a = partsA[i];
+    const b = partsB[i];
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    if (a === b) continue;
+    const numA = /^\d+$/.test(a);
+    const numB = /^\d+$/.test(b);
+    if (numA && numB) return Number(a) - Number(b);
+    if (numA) return -1;
+    if (numB) return 1;
+    return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
 export function parseSemver(str) {
   if (!str || typeof str !== 'string') return null;
   const match = str.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
@@ -30,7 +52,7 @@ export function compareSemver(a, b) {
   if (pa.prerelease && !pb.prerelease) return -1;
   if (!pa.prerelease && pb.prerelease) return 1;
   if (pa.prerelease && pb.prerelease) {
-    return pa.prerelease.localeCompare(pb.prerelease);
+    return comparePrerelease(pa.prerelease, pb.prerelease);
   }
   return 0;
 }
@@ -40,7 +62,7 @@ export function getGitSkillTags() {
     return process.env.XMEMO_OVERRIDE_SKILL_TAGS.split(',').map((t) => t.trim()).filter(Boolean);
   }
   try {
-    const out = execFileSync('git', ['tag', '-l', 'skill-v*'], { encoding: 'utf8' });
+    const out = execFileSync('git', ['tag', '-l', 'skill-v*'], { cwd: REPO_ROOT, encoding: 'utf8' });
     return out.split(/\r?\n/).map((t) => t.trim()).filter(Boolean);
   } catch {
     return [];
@@ -126,11 +148,9 @@ export function verifySkillPinGate({ pinnedVersion = PINNED_SKILL_VERSION, tagLi
 }
 
 export async function checkReleaseVersion(args = process.argv.slice(2)) {
-  const tag = readTagArgument(args);
-  const channel = readChannelArgument(args);
+  const { tag, channel, releaseFlag } = parseCliArguments(args);
   const isReleaseMode = Boolean(tag) ||
-    args.includes('--release') ||
-    args.includes('--require-tags') ||
+    releaseFlag ||
     process.env.npm_lifecycle_event === 'prepublishOnly';
   const packageJson = await readJson('package.json');
   const packageLock = await readJson('package-lock.json');
@@ -145,6 +165,11 @@ export async function checkReleaseVersion(args = process.argv.slice(2)) {
     ['package-lock.json packages[""].version', packageLock.packages?.['']?.version],
     ['server.json npm package', npmPackage?.version]
   ].filter(([, version]) => version !== cliVersion);
+  const expectedNodeEngine = packageJson.engines?.node;
+  const lockNodeEngine = packageLock.packages?.['']?.engines?.node;
+  if (expectedNodeEngine && lockNodeEngine !== expectedNodeEngine) {
+    cliMismatches.push([`package-lock.json engines.node (expected ${expectedNodeEngine})`, lockNodeEngine]);
+  }
   const registryMismatches = [
     ['lhm.plugin.json', marketplace.version]
   ].filter(([, version]) => version !== registryVersion);
@@ -214,33 +239,45 @@ function reportMismatches(scope, expectedVersion, mismatches) {
   }
 }
 
-function readTagArgument(args) {
-  const index = args.indexOf('--tag');
-  if (index === -1) return null;
+function parseCliArguments(args) {
+  let tag = null;
+  let channel = null;
+  let releaseFlag = false;
 
-  const value = args[index + 1];
-  if (!value) {
-    console.error('--tag requires a value such as cli-v0.4.181 or mcp-v0.4.345');
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--release' || arg === '--require-tags') {
+      releaseFlag = true;
+      continue;
+    }
+    if (arg === '--tag' || arg.startsWith('--tag=')) {
+      const value = arg.startsWith('--tag=') ? arg.slice('--tag='.length) : args[++i];
+      if (!value || (!arg.startsWith('--tag=') && value.startsWith('-'))) {
+        console.error('--tag requires a value such as cli-v0.4.181 or mcp-v0.4.345');
+        process.exit(2);
+      }
+      tag = value;
+      continue;
+    }
+    if (arg === '--channel' || arg.startsWith('--channel=')) {
+      const value = arg.startsWith('--channel=') ? arg.slice('--channel='.length) : args[++i];
+      if (value !== 'cli' && value !== 'mcp') {
+        console.error('--channel requires cli or mcp');
+        process.exit(2);
+      }
+      channel = value;
+      continue;
+    }
+    console.error(`Unknown option: ${arg}`);
     process.exit(2);
   }
-  return value;
-}
 
-function readChannelArgument(args) {
-  const index = args.indexOf('--channel');
-  if (index === -1) return null;
-
-  const value = args[index + 1];
-  if (value !== 'cli' && value !== 'mcp') {
-    console.error('--channel requires cli or mcp');
-    process.exit(2);
-  }
-  return value;
+  return { tag, channel, releaseFlag };
 }
 
 async function readJson(file) {
   try {
-    return JSON.parse(await fs.readFile(file, 'utf8'));
+    return JSON.parse(await fs.readFile(path.resolve(REPO_ROOT, file), 'utf8'));
   } catch (error) {
     console.error(`Cannot read ${file}: ${error.message}`);
     process.exit(1);

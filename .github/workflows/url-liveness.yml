@@ -14,6 +14,18 @@ jobs:
     name: Check Canonical Documentation and Endpoint Liveness
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.22.0'
+
+      - name: Check documentation verification freshness
+        shell: bash
+        run: node scripts/check-doc-freshness.mjs
+
       - name: Probe canonical documentation and well-known endpoints
         shell: bash
         run: |
@@ -26,7 +38,8 @@ jobs:
           failed=0
           for url in "${urls[@]}"; do
             echo "Probing $url ..."
-            status=$(curl -s -o /dev/null -w "%{http_code}" -L --connect-timeout 10 --max-time 30 -A "xmemo-url-liveness-check" "$url" || echo "000")
+            status="$(curl -s -o /dev/null -w "%{http_code}" -L --connect-timeout 10 --max-time 30 -A "xmemo-url-liveness-check" "$url" || true)"
+            status="${status:-000}"
             if [ "$status" != "200" ]; then
               echo "::error::Liveness probe failed for $url (HTTP status $status, expected 200)"
               failed=1

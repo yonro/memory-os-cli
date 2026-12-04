@@ -19,6 +19,11 @@ import {
   COMMAND_FLAGS,
   AUTH_FLAGS,
 } from './command-flags.mjs';
+import {
+  DEFAULT_BASE_URL,
+  isLoopbackHostname,
+  normalizeServiceBaseUrl,
+} from './origin-guard.mjs';
 
 export {
   CONSOLE_ACCOUNT_URL,
@@ -31,13 +36,28 @@ export {
   REST_COMMANDS,
   COMMAND_FLAGS,
   AUTH_FLAGS,
+  DEFAULT_BASE_URL,
+  isLoopbackHostname,
 };
 
-export const credentialsPath = path.join(os.homedir(), '.xmemo', 'skill-credentials.json');
-export const registrationPath = path.join(os.homedir(), '.xmemo', 'skill-registration.json');
+export function resolveSkillHome(env = process.env) {
+  return process.platform === 'win32'
+    ? (env.USERPROFILE || env.HOME || os.homedir())
+    : (env.HOME || env.USERPROFILE || os.homedir());
+}
+
+export function getCredentialsPath(env = process.env) {
+  return path.join(resolveSkillHome(env), '.xmemo', 'skill-credentials.json');
+}
+
+export function getRegistrationPath(env = process.env) {
+  return path.join(resolveSkillHome(env), '.xmemo', 'skill-registration.json');
+}
+
+export const credentialsPath = getCredentialsPath();
+export const registrationPath = getRegistrationPath();
 export const SCRIPT_COMMAND = 'node scripts/xmemo-skill.mjs';
 export const PLAINTEXT_STORAGE = 'plaintext-user-file';
-export const DEFAULT_BASE_URL = 'https://xmemo.dev';
 export const REST_ROUTES = Object.freeze({
   skillOperations: '/v1/skill/operations',
   recall: '/v1/recall',
@@ -223,28 +243,6 @@ export function parseStrictBoolean(value, name) {
   throw new Error(`${name} must be true or false.`);
 }
 
-export function isLoopbackHostname(hostname) {
-  const normalized = String(hostname || '').toLowerCase();
-  return normalized === 'localhost'
-    || normalized === '127.0.0.1'
-    || normalized === '::1'
-    || normalized === '[::1]';
-}
-
 export function normalizeBaseUrl(value) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error(`Invalid XMemo base URL: ${value}`);
-  }
-  if (url.username || url.password) {
-    throw new Error('XMemo base URL must not contain embedded credentials.');
-  }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) {
-    throw new Error('XMemo base URL must use HTTPS. Plain HTTP is allowed only for localhost/loopback development.');
-  }
-  url.hash = '';
-  url.search = '';
-  return url.toString().replace(/\/$/, '');
+  return normalizeServiceBaseUrl(value, { ErrorCtor: Error });
 }

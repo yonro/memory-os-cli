@@ -218,7 +218,11 @@ export function normalizeBaseUrl(input) {
 
 export function endpointUrl(baseUrl, pathname) {
   const url = new URL(baseUrl);
-  url.pathname = pathname;
+  const basePrefix = url.pathname.replace(/\/+$/, '');
+  const cleanPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  url.pathname = basePrefix && !cleanPath.startsWith(`${basePrefix}/`) && cleanPath !== basePrefix
+    ? `${basePrefix}${cleanPath}`
+    : cleanPath;
   url.hash = '';
   url.search = '';
   return url.toString();

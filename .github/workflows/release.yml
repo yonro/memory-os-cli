@@ -7,54 +7,89 @@ on:
       - 'cli-v*.*.*'
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
     environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate CLI release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "CLI releases must use a cli-v<major>.<minor>.<patch> tag; got: $TAG" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      
+          persist-credentials: false
+
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '22.22.0'
           cache: npm
 
       - name: Install pinned npm for Trusted Publishing (OIDC)
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g npm@11.6.4
+          npm install -g npm@11.6.4 --ignore-scripts
           npm --version
-      
+
       - name: Install dependencies
         run: npm ci
 
       - name: Verify tag and release metadata
-        run: node scripts/check-release-version.mjs --channel cli --tag "${{ github.ref_name }}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          node scripts/check-release-version.mjs --channel cli --tag "$TAG"
 
       - name: Run package gate
+        shell: bash
         run: |
+          set -euo pipefail
           npm run lint
           npm test
           npm run pack:dry-run
-      
+
       - name: Publish to npm
-        run: npm publish --access public --provenance
-      
-      - name: Create GitHub Release
+        shell: bash
         run: |
-          TAG="${{ github.ref_name }}"
+          set -euo pipefail
+          [[ "$TAG" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           VERSION="${TAG#cli-v}"
-          gh release create "$TAG" \
-            --verify-tag \
-            --title "XMemo CLI v${VERSION}" \
-            --latest=false \
-            --generate-notes
+          if npm view "@xmemo/client@$VERSION" version >/dev/null 2>&1; then
+            echo "Version $VERSION of @xmemo/client is already published on npm; skipping publish."
+          else
+            npm publish --access public --provenance
+          fi
+
+      - name: Create GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          VERSION="${TAG#cli-v}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG already exists; skipping creation."
+          else
+            gh release create "$TAG" \
+              --verify-tag \
+              --title "XMemo CLI v${VERSION}" \
+              --latest=false \
+              --generate-notes
+          fi
