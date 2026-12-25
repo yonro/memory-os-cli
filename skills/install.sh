@@ -139,7 +139,10 @@ if [ -z "$tmp_dir" ] || [ ! -d "$tmp_dir" ]; then
   mkdir -m 0700 -- "$tmp_dir" || fail "cannot create exclusive temporary directory"
 fi
 cleanup() { rm -rf -- "$tmp_dir"; }
-trap cleanup 0 HUP INT TERM
+trap cleanup 0
+# A signal must stop the install: carrying on after cleanup would move the
+# existing skill into the backup directory with nothing left to replace it.
+trap 'cleanup; trap - 0; exit 1' HUP INT TERM
 
 mkdir -m 0700 -- "$tmp_dir/extract" || fail "cannot create temporary extraction directory"
 
@@ -187,7 +190,13 @@ if [ "$parent_dir" != "." ] && [ ! -d "$parent_dir" ]; then
 fi
 if ! mv -- "$tmp_dir/extract" "$install_dir" 2>/dev/null; then
   rm -rf -- "$install_dir" 2>/dev/null || true
-  cp -RP -- "$tmp_dir/extract" "$install_dir" || fail "could not finalize installation"
+  if ! cp -RP -- "$tmp_dir/extract" "$install_dir"; then
+    rm -rf -- "$install_dir" 2>/dev/null || true
+    if [ -n "${backup_dest:-}" ] && [ -e "$backup_dest" ] && mv -- "$backup_dest" "$install_dir"; then
+      fail "could not finalize installation; restored the previous installation"
+    fi
+    fail "could not finalize installation"
+  fi
 fi
 
 abs_install_dir="$(cd -- "$install_dir" && pwd -P)"

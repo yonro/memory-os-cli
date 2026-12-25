@@ -477,7 +477,9 @@ async function runProject(command, args, io, handler, validate) {
     if (validate) await validate(args, io);
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
-    const data = response?.data ?? response;
+    // A 204/empty body yields `data: null`; that must stay null instead of
+    // falling back to the transport wrapper (status, headers, ...).
+    const data = response && typeof response === 'object' && Object.hasOwn(response, 'data') ? response.data : response;
     const etag = response?.meta?.etag ?? response?.etag;
     const requestId = response?.meta?.requestId ?? response?.requestId;
     const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);

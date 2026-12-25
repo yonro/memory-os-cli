@@ -195,19 +195,43 @@ function advanceTomlLineState(line, state) {
 function scanTomlTables(content) {
   const lines = content.split(/\r?\n/);
   const headers = [];
+  const statements = [];
   let state = { delim: null, bracketDepth: 0 };
+  let currentTable = '';
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
     if (!state.delim && state.bracketDepth === 0) {
       const parsed = parseTomlTableHeader(line);
       if (parsed) {
         headers.push({ lineIndex: idx, ...parsed });
+        currentTable = parsed.isArray ? null : parsed.name;
         continue;
       }
+      statements.push({ lineIndex: idx, table: currentTable });
     }
     state = advanceTomlLineState(line, state);
   }
-  return { lines, headers };
+  return { lines, headers, statements };
+}
+
+// A server defined without its own table header, e.g. `XMemo = { ... }` under
+// `[mcp_servers]` or a root-level `mcp_servers.XMemo.url = ...` dotted key.
+// Appending `[mcp_servers.XMemo]` next to it would define the key twice and
+// make the whole file invalid TOML, so these layouts are only detected here.
+export function inlineTomlMcpServerName(content) {
+  const { lines, statements } = scanTomlTables(content);
+  for (const name of knownMcpServerNames()) {
+    const key = `(?:${escapeRegExp(name)}|"${escapeRegExp(name)}"|'${escapeRegExp(name)}')`;
+    const inServersTable = new RegExp(`^\\s*${key}\\s*[=.]`);
+    const atRoot = new RegExp(`^\\s*mcp_servers\\s*\\.\\s*${key}\\s*[=.]`);
+    for (const statement of statements) {
+      const line = lines[statement.lineIndex];
+      if ((statement.table === 'mcp_servers' && inServersTable.test(line)) || (statement.table === '' && atRoot.test(line))) {
+        return name;
+      }
+    }
+  }
+  return undefined;
 }
 
 export function existingTomlMcpServerName(content) {
@@ -226,6 +250,10 @@ async function writeTomlConfigWithSnippet(configPath, snippet, force = false) {
   let existing = await readTextIfExists(configPath);
   const eol = existing.includes('\r\n') ? '\r\n' : '\n';
   const normalizedSnippet = eol === '\r\n' ? snippet.replace(/\r?\n/g, '\r\n') : snippet;
+  const inlineName = inlineTomlMcpServerName(existing);
+  if (inlineName) {
+    throw new UsageError(`MCP config already defines mcp_servers.${inlineName} as an inline table or dotted key. Edit ${configPath} manually; adding a [mcp_servers.${MCP_SERVER_NAME}] table would make the file invalid TOML.`);
+  }
   const existingName = existingTomlMcpServerName(existing);
   if (existingName) {
     if (existing.replace(/\r\n/g, '\n').includes(snippet.trim())) {
@@ -329,7 +357,7 @@ export async function removeTomlServerConfig(configPath, options = {}) {
 
   const names = knownMcpServerNames();
   if (!existingTomlMcpServerName(existing)) {
-    return { removed: false, reason: 'not-found' };
+    return { removed: false, reason: inlineTomlMcpServerName(existing) ? 'manual-edit-required' : 'not-found' };
   }
 
   if (!options.preview) {
@@ -375,7 +403,12 @@ function removeTomlServerBlocks(content, names, eol = '\n') {
       if (skipping && !nextSkipping && pendingBlankOrComments.length > 0) {
         const hasComment = pendingBlankOrComments.some((l) => l.trim().startsWith('#'));
         if (hasComment) {
-          result.push(...pendingBlankOrComments);
+          // Keep the comment that documents the next table, but do not stack
+          // its leading blank lines on top of the ones before the removed block.
+          const kept = [...pendingBlankOrComments];
+          const endsBlank = result.length === 0 || !result[result.length - 1].trim();
+          while (endsBlank && kept.length > 0 && !kept[0].trim()) kept.shift();
+          result.push(...kept);
         }
       }
       pendingBlankOrComments = [];
@@ -393,7 +426,9 @@ function removeTomlServerBlocks(content, names, eol = '\n') {
     }
   }
 
-  return result.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\n/g, eol);
+  // Blank-line runs elsewhere in the file (for example inside multi-line
+  // strings of unrelated tables) are user content and stay untouched.
+  return result.join('\n').trimEnd().replace(/\n/g, eol);
 }
 
 function tomlStringValue(block, key) {

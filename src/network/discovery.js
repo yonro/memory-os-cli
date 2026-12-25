@@ -65,7 +65,9 @@ function isPrivateOrMetadataIp(hostname) {
   const m100 = /^100\.(\d+)\.\d+\.\d+$/.exec(lower);
   if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
   if (lower === '0.0.0.0' || lower === '::' || lower === '::1') return true;
-  if (lower.startsWith('fc') || lower.startsWith('fd') || /^fe[89ab][0-9a-f]:/.test(lower)) return true;
+  // Unique-local (fc00::/7) and link-local (fe80::/10) only apply to IPv6
+  // literals; DNS names such as fd.example.com must not match.
+  if (lower.includes(':') && (/^f[cd]/.test(lower) || /^fe[89ab][0-9a-f]:/.test(lower))) return true;
   return false;
 }
 

@@ -37,6 +37,10 @@ export async function uninstallCommand(args, io) {
 
   const positionalCandidate = args[0] && !args[0].startsWith('-') && args[0] !== 'help' ? args[0] : null;
   const optionArgs = positionalCandidate ? args.slice(1) : args;
+  if (positionalCandidate && optionArgs[0] && !optionArgs[0].startsWith('-')) {
+    // A second client used to be dropped silently, leaving its config in place.
+    throw new UsageError(`Uninstall accepts one client per run (got extra argument "${optionArgs[0]}"). Run the command once per client, or use --all.`);
+  }
   const uninstallAll = hasFlag(optionArgs, '--all');
   const outputJson = hasFlag(optionArgs, '--json');
 

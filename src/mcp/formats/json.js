@@ -8,6 +8,7 @@ import {
 import { UsageError } from '../../core/errors.js';
 import {
   atomicWriteFile,
+  backupJsoncSource,
   isDeepEqual,
   isPlainObject,
   parseJsonConfig,
@@ -303,6 +304,7 @@ export async function removeJsonClientMcpConfig(clientId, configPath, options = 
   }
 
   if (!options.preview) {
+    await backupJsoncSource(configPath, existing);
     await writeJsonConfigFile(configPath, parsed);
   }
   return { removed: true };
@@ -398,6 +400,8 @@ async function mergeJsonSectionConfig(configPath, sectionName, serverConfig, dup
     if (existingName !== MCP_SERVER_NAME && force) {
       delete parsed[sectionName][existingName];
     }
+  } else {
+    await backupJsoncSource(configPath, existing);
   }
   parsed[sectionName][MCP_SERVER_NAME] = serverConfig;
   afterMerge?.(parsed);
@@ -410,7 +414,7 @@ function mergeExperimentalModelContextProtocolServers(parsed, serverConfig, mcpU
     parsed.experimental.modelContextProtocolServers = [];
   }
   const hasXMemo = parsed.experimental.modelContextProtocolServers.some(
-    (srv) => srv.transport && srv.transport.url === mcpUrl
+    (srv) => isPlainObject(srv) && isPlainObject(srv.transport) && srv.transport.url === mcpUrl
   );
   if (!hasXMemo) {
     parsed.experimental.modelContextProtocolServers.push(serverConfig);

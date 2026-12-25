@@ -1,4 +1,4 @@
-import { hasFlag, optionValue, parsePositiveInteger } from '../core/args.js';
+import { hasFlag, optionValue, parseIntegerInRange } from '../core/args.js';
 import { baseUrlOption } from '../network/base-url.js';
 import {
   AGENT_INSTANCE_ENV_VAR,
@@ -184,7 +184,7 @@ export async function mcpCommand(args, io) {
     }
     const isCopilotOAuth = targetClient?.mcp?.configKind === 'local-proxy' && auth === 'oauth';
     const useLocalProxy = targetClient?.mcp?.configKind === 'local-proxy' && !isCopilotOAuth && !hasFlag(args, '--remote-env');
-    const proxyPort = parsePositiveInteger(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
+    const proxyPort = parseIntegerInRange(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port', { min: 1, max: 65535 });
     const proxyUrl = `http://${DEFAULT_PROXY_HOST}:${proxyPort}/mcp`;
     const templateOptions = { mcpClients: MCP_CLIENTS, auth };
     const template = isCopilotOAuth
@@ -260,11 +260,24 @@ export async function mcpCommand(args, io) {
       throw new UsageError(`Unsupported MCP client: ${rawTarget ?? 'missing'}. Supported clients: ${supportedMcpClientIds().join(', ')}.`);
     }
     const configPath = optionValue(args, '--config') ?? (typeof client.mcp.defaultConfigPath === 'function' ? client.mcp.defaultConfigPath(io.env) : null);
-    const result = await client.mcp.removeConfig(configPath, { preview: hasFlag(args, '--dry-run') || hasFlag(args, '--preview') });
+    const removePreview = hasFlag(args, '--dry-run') || hasFlag(args, '--preview');
+    const result = await client.mcp.removeConfig(configPath, { preview: removePreview });
+    if (result.reason === 'manual-edit-required') {
+      // The entry is still there; reporting "No MCP config found" with exit 0
+      // would be false.
+      if (hasFlag(args, '--json')) {
+        writeLine(io.stdout, JSON.stringify(result, null, 2));
+      } else {
+        writeLine(io.stderr, `Error: The XMemo MCP entry in ${configPath} uses a layout that cannot be edited automatically. Remove it manually.`);
+      }
+      return 1;
+    }
     if (hasFlag(args, '--json')) {
       writeLine(io.stdout, JSON.stringify(result, null, 2));
+    } else if (result.removed) {
+      writeLine(io.stdout, removePreview ? `Would remove MCP config from ${configPath} (dry run; nothing written)` : `Removed MCP config from ${configPath}`);
     } else {
-      writeLine(io.stdout, result.removed ? `Removed MCP config from ${configPath}` : `No MCP config found in ${configPath}`);
+      writeLine(io.stdout, `No MCP config found in ${configPath}`);
     }
     return 0;
   }
@@ -326,7 +339,7 @@ export async function mcpCommand(args, io) {
   const mcpUrl = endpointUrl(baseUrl, '/mcp');
   const isCopilotOAuth = client.configKind === 'local-proxy' && auth === 'oauth';
   const isLocalProxy = client.configKind === 'local-proxy' && !isCopilotOAuth;
-  const proxyPort = parsePositiveInteger(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port');
+  const proxyPort = parseIntegerInRange(optionValue(args, '--port') ?? String(DEFAULT_PROXY_PORT), '--port', { min: 1, max: 65535 });
   const proxyUrl = `http://${DEFAULT_PROXY_HOST}:${proxyPort}/mcp`;
   const targetUrl = isLocalProxy ? proxyUrl : mcpUrl;
 

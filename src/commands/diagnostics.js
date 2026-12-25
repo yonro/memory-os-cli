@@ -181,8 +181,21 @@ async function serviceDoctor(args, io) {
     else writeLine(io.stdout, JSON.stringify(report, null, 2));
     return 0;
   } catch (error) {
-    if (hasFlag(args, '--json')) writeFailure(io, 'doctor.services', error);
-    else writeLine(io.stderr, `Error: ${error.message}`);
+    if (hasFlag(args, '--json')) {
+      writeFailure(io, 'doctor.services', error);
+    } else {
+      writeLine(io.stderr, `Error: ${error.message}`);
+      // Say which service failed and why; the report only travels in
+      // error.data, which human mode did not print.
+      const failedChecks = Array.isArray(error?.data?.checks) ? error.data.checks : [];
+      for (const check of failedChecks) {
+        const status = check.readable
+          ? 'readable'
+          : `FAILED (${[check.code, check.httpStatus ? `HTTP ${check.httpStatus}` : null].filter(Boolean).join(', ') || 'unknown error'})`;
+        writeLine(io.stderr, `  ${check.name}: ${status}`);
+      }
+      if (error?.nextAction) writeLine(io.stderr, `Next: ${error.nextAction}`);
+    }
     return errorToExitCode(error);
   }
 }

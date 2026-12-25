@@ -11,6 +11,7 @@ import {
   sanitizeTerminalText,
   describeError,
 } from '../lib/api.mjs';
+import { flushJsonAndExit } from '../lib/document-stub.mjs';
 
 export async function handleLedger(ctx) {
   const { command, options, flags, token } = ctx;
@@ -66,13 +67,12 @@ export async function handleLedger(ctx) {
       const result = (data && typeof data.result === 'object' && data.result !== null) ? data.result : data;
 
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...(data?.operation ? { operation: data.operation } : {}),
           ...result,
           result,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       const transactions = Array.isArray(result.transactions)
@@ -84,7 +84,7 @@ export async function handleLedger(ctx) {
         process.exit(EXIT_CODE.SUCCESS);
       }
 
-      const totalInfo = result.total !== undefined ? ` (total: ${result.total})` : '';
+      const totalInfo = result.total !== undefined ? ` (total: ${sanitizeTerminalText(result.total)})` : '';
       console.log(`XMemo Ledger Transactions (${transactions.length}${totalInfo}):`);
       transactions.forEach((tx, idx) => {
         const date = tx.transaction_date || tx.date || tx.created_at || '(unknown date)';
@@ -129,13 +129,12 @@ export async function handleLedger(ctx) {
       const result = (data && typeof data.result === 'object' && data.result !== null) ? data.result : data;
 
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...(data?.operation ? { operation: data.operation } : {}),
           ...result,
           result,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       const summaryList = Array.isArray(result.summary) ? result.summary : [];
@@ -167,7 +166,7 @@ export async function handleLedger(ctx) {
       const curr = result.currency || 'UNKNOWN';
       const total = result.total !== undefined ? result.total : 0;
       const count = result.count !== undefined ? result.count : 0;
-      console.log(`XMemo ledger summary for ${sanitizeTerminalText(month)}: ${sanitizeTerminalText(total)} ${sanitizeTerminalText(curr)} across ${count} transaction${count === 1 ? '' : 's'}.`);
+      console.log(`XMemo ledger summary for ${sanitizeTerminalText(month)}: ${sanitizeTerminalText(total)} ${sanitizeTerminalText(curr)} across ${sanitizeTerminalText(count)} transaction${count === 1 ? '' : 's'}.`);
       process.exit(EXIT_CODE.SUCCESS);
     } catch (e) {
       console.error('Get ledger monthly summary failed:', describeError(e));

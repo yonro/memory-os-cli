@@ -90,6 +90,20 @@ export async function profileCommand(args, io) {
   }
 
   const optionArgs = args.slice(2);
+  // Reject unknown options: a mistyped `--dry-run` used to be ignored, turning
+  // an intended preview into a real write.
+  const knownFlags = new Set(['--dry-run', '--preview', '--json', '--yes', '-y']);
+  for (let index = 0; index < optionArgs.length; index += 1) {
+    const token = optionArgs[index];
+    if (token === '--target') {
+      index += 1;
+      continue;
+    }
+    if (token.startsWith('--target=') || knownFlags.has(token)) continue;
+    throw new UsageError(token.startsWith('-')
+      ? `Unsupported option for profile ${subcommand}: ${token}`
+      : `Unexpected argument for profile ${subcommand}: ${token}`);
+  }
   const outputJson = hasFlag(optionArgs, '--json');
   const targetPath = optionValue(optionArgs, '--target') ?? defaultProfileTarget(clientId, io.env, { cwd: io.cwd });
   const isHomeTarget = isHomeProfileTarget(targetPath, io.env, { cwd: io.cwd, clientId });

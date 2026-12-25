@@ -160,6 +160,10 @@ export function defaultOpencodeConfigPath(env) {
 }
 
 export function defaultHermesConfigPath(env) {
+  // Same resolution as the Hermes setup recipe, so setup and uninstall agree.
+  if (env.HERMES_HOME) {
+    return path.join(env.HERMES_HOME, 'config.yaml');
+  }
   const home = env.USERPROFILE || env.HOME || os.homedir();
   return path.join(home, '.hermes', 'config.yaml');
 }

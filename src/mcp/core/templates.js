@@ -8,6 +8,7 @@ import {
   TOKEN_ENV_VAR
 } from '../../core/constants.js';
 import { codexTomlSnippet } from '../formats/toml.js';
+import { envReferenceIdentity } from '../identity/device.js';
 import {
   jsonClientConfig,
   jsonMcpClientDefinition
@@ -166,6 +167,31 @@ export function mcpConfigTemplate(clientId, mcpUrl, options = {}) {
     return isOAuth
       ? oauthJsonMcpTemplate(clientId, identityClientId, mcpUrl, jsonClientConfig(clientId, mcpUrl, undefined, options), { ...options, omitInstanceEnv })
       : bearerJsonMcpTemplate(clientId, identityClientId, mcpUrl, jsonClientConfig(clientId, mcpUrl, undefined, options), options);
+  }
+
+  // TOML/YAML clients (Grok, Hermes) must get the snippet in their own format,
+  // the same one `mcp add` writes, not the generic JSON fallback below.
+  const registryClient = options.mcpClients?.get?.(clientId);
+  const nativeKind = registryClient?.mcp?.configKind ?? registryClient?.configKind;
+  const nativeSnippet = registryClient?.mcp?.buildSnippet ?? registryClient?.buildSnippet;
+  if ((nativeKind === 'toml' || nativeKind === 'yaml') && typeof nativeSnippet === 'function') {
+    return {
+      client: clientId,
+      serverName: MCP_SERVER_NAME,
+      snippetFormat: nativeKind,
+      snippet: nativeSnippet(mcpUrl, envReferenceIdentity(clientId)),
+      requiresEnv: [TOKEN_ENV_VAR],
+      optionalEnv: [AGENT_INSTANCE_ENV_VAR],
+      agentIdentity: {
+        agentId: clientId,
+        agentIdHeader: AGENT_ID_HEADER,
+        agentInstanceEnvVar: AGENT_INSTANCE_ENV_VAR,
+        agentInstanceHeader: AGENT_INSTANCE_HEADER
+      },
+      agentInstanceGeneration: agentInstanceGenerationPolicy(clientId, options),
+      mcpUrl,
+      writesTokenValue: false
+    };
   }
 
   return {

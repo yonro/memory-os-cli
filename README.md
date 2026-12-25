@@ -212,7 +212,7 @@ xmemo account logout --yes                                           # Remove CL
 xmemo init [--client <id>...] [--yes] [--dry-run] [--json]
 xmemo start [--json]
 
-xmemo setup [<client>...] [--auth oauth|key] [--url <url>] [--no-profile] [--with-mcp|--mcp-only] [--dry-run] [--yes] [--force] [--json]
+xmemo setup [<client>] [--auth oauth|key] [--url <url>] [--no-profile] [--with-mcp|--mcp-only] [--dry-run] [--yes] [--force] [--json]
 xmemo setup --all [--write] [--profile] [--force] [--json]
 
 xmemo mcp install <client-id> [--auth oauth|key] [--config <path>] [--dry-run] [--write] [--json]

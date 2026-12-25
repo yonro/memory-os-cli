@@ -243,6 +243,9 @@ export async function run(args, io = defaultIo()) {
 function normalizeCliArgs(args) {
   const expanded = [];
   let endOfOptions = false;
+  // `--project` is a boolean for `skill`, but `memory list --project <name>`
+  // takes a value, so its `=` form must not be rejected there.
+  const isMemoryCommand = args.find((argument) => typeof argument === 'string' && !argument.startsWith('-')) === 'memory';
   for (const argument of args) {
     if (endOfOptions) {
       expanded.push(argument);
@@ -256,7 +259,7 @@ function normalizeCliArgs(args) {
     const equalOption = /^--([^=]+)=(.*)$/u.exec(argument);
     if (equalOption) {
       const [, optName, optVal] = equalOption;
-      if (GLOBAL_BOOLEAN_FLAGS.has(`--${optName}`)) {
+      if (GLOBAL_BOOLEAN_FLAGS.has(`--${optName}`) && !(optName === 'project' && isMemoryCommand)) {
         throw new UsageError(`Option --${optName} does not take a value.`);
       }
       if (

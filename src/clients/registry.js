@@ -100,7 +100,7 @@ export const CLIENT_REGISTRY = [
         return path.resolve(cwd, CODEX_PROFILE_TARGET);
       }
     },
-    skillDir: (env) => path.join(userHome(env), '.codex', 'skills', 'xmemo-memory'),
+    skillDir: (env) => path.join(env?.CODEX_HOME || path.join(userHome(env), '.codex'), 'skills', 'xmemo-memory'),
     pluginId: 'codex',
     doctor: codexDoctor,
     detect: async (env, options = {}) => detectClientByCandidates('codex', env, options)

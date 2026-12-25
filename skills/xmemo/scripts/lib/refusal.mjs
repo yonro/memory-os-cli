@@ -223,7 +223,11 @@ export function resolveRestFailure(data, statusCode, headers = null, fallbackMes
 
   const code = refusalCode || (status === 400 ? 'invalid_request' : `HTTP ${status}`);
   const message = apiErrorMessage(data, fallbackMessage || `HTTP ${status}`);
-  const exitCode = exitCodeForErrorCode(refusalCode) ?? exitCodeForHttpStatus(status);
+  // A refusal envelope on a 2xx transport is still a failure: never let the
+  // HTTP status turn an unrecognised error code into exit 0.
+  const httpExitCode = exitCodeForHttpStatus(status);
+  const exitCode = exitCodeForErrorCode(refusalCode)
+    ?? (httpExitCode === EXIT_CODE.SUCCESS ? EXIT_CODE.USER_ERROR : httpExitCode);
   return { code, message, exitCode, isAuthError: exitCode === EXIT_CODE.AUTH_ERROR };
 }
 
