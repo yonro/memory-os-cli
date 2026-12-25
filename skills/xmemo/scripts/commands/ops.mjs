@@ -256,7 +256,7 @@ export async function handleOps(ctx) {
     if (opName === 'doctor') {
       const isValid = !!data.result?.auth_valid;
       if (isValid) {
-        console.log(`XMemo Service Status: OK\nAuthentication: Valid\nScopes: ${extractList(data.result?.scopes).join(', ')}`);
+        console.log(`XMemo Service Status: OK\nAuthentication: Valid\nScopes: ${extractList(data.result?.scopes).map((scope) => sanitizeTerminalText(scope)).join(', ')}`);
       } else {
         console.log(`XMemo Service Status: OK\nAuthentication: Invalid`);
         process.exit(EXIT_CODE.AUTH_ERROR);

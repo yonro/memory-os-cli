@@ -32,9 +32,9 @@ export function writeHumanServiceResult(io, command, data, meta = {}) {
   if (command === 'cloud-skill.run') return writeCloudSkillRun(io, data);
   writeLine(io.stdout, `${command} completed.`);
   if (data !== undefined) writeLine(io.stdout, JSON.stringify(data, null, 2));
-  if (meta.nextCursor) writeLine(io.stdout, `Next cursor: ${meta.nextCursor}`);
+  if (meta.nextCursor) writeLine(io.stdout, `Next cursor: ${sanitizeTerminalOutput(meta.nextCursor)}`);
   if (Array.isArray(meta.warnings)) {
-    for (const warning of meta.warnings) writeLine(io.stderr, `Warning: ${warning}`);
+    for (const warning of meta.warnings) writeLine(io.stderr, `Warning: ${sanitizeTerminalOutput(warning)}`);
   }
 }
 
@@ -44,35 +44,35 @@ function writeMemoryList(io, data, meta) {
     writeLine(io.stdout, 'No memories found.');
   } else {
     for (const item of memories) {
-      const id = item?.id ?? item?.memory_id ?? 'unknown';
-      const location = item?.path ?? item?.memory_path ?? 'unknown path';
-      const content = typeof item?.content === 'string' ? item.content.replace(/\s+/gu, ' ').trim() : '';
-      const preview = content.length > 80 ? `${content.slice(0, 77)}...` : content;
+      const id = sanitizeTerminalOutput(item?.id ?? item?.memory_id ?? 'unknown');
+      const location = sanitizeTerminalOutput(item?.path ?? item?.memory_path ?? 'unknown path');
+      const content = typeof item?.content === 'string' ? sanitizeTerminalOutput(item.content).replace(/\s+/gu, ' ').trim() : '';
+      const preview = truncatePreview(content, 80);
       writeLine(io.stdout, `${location}  [${id}]${preview ? `  ${preview}` : ''}`);
     }
   }
   if (meta?.nextCursor || data?.next_cursor) {
-    writeLine(io.stdout, `More: --offset ${meta?.nextCursor ?? data.next_cursor}`);
+    writeLine(io.stdout, `More: --offset ${sanitizeTerminalOutput(meta?.nextCursor ?? data.next_cursor)}`);
   }
   const allWarnings = [...(meta?.warnings ?? []), ...(data?.warnings ?? [])];
   for (const warning of allWarnings) {
-    writeLine(io.stderr, `Warning: ${warning}`);
+    writeLine(io.stderr, `Warning: ${sanitizeTerminalOutput(warning)}`);
   }
 }
 
 function writeMemoryAdd(io, data) {
-  const id = data?.id ?? data?.memory_id ?? data?.memoryId ?? 'unknown';
-  const path = data?.path ?? data?.memory_path ?? 'unknown';
+  const id = sanitizeTerminalOutput(data?.id ?? data?.memory_id ?? data?.memoryId ?? 'unknown');
+  const path = sanitizeTerminalOutput(data?.path ?? data?.memory_path ?? 'unknown');
   writeLine(io.stdout, `Saved memory ${id} at ${path}`);
 }
 
 function writeMemoryDelete(io, data) {
-  const id = data?.id ?? data?.memory_id ?? 'unknown';
+  const id = sanitizeTerminalOutput(data?.id ?? data?.memory_id ?? 'unknown');
   writeLine(io.stdout, `Soft-deleted memory ${id}.`);
 }
 
 function writeMemoryRestore(io, data) {
-  const id = data?.id ?? data?.memory_id ?? 'unknown';
+  const id = sanitizeTerminalOutput(data?.id ?? data?.memory_id ?? 'unknown');
   writeLine(io.stdout, `Restored memory ${id}.`);
 }
 
@@ -91,15 +91,15 @@ function writeStateResult(io, command, data) {
     parts.push(`version=${version}`);
   }
   parts.push(`expiry=${expiry}`);
-  writeLine(io.stdout, `${verb} state: ${parts.join(', ')}`);
+  writeLine(io.stdout, `${verb} state: ${sanitizeTerminalOutput(parts.join(', '))}`);
   if (command === 'state.restore') {
     const rawContent = payload.content ?? nestedState.content ?? data?.content;
     if (typeof rawContent === 'string' && rawContent) {
       if (rawContent.length > 2000) {
-        writeLine(io.stdout, rawContent.slice(0, 2000));
+        writeLine(io.stdout, sanitizeTerminalOutput(rawContent.slice(0, 2000)));
         writeLine(io.stdout, '(content truncated; use --json to view full content)');
       } else {
-        writeLine(io.stdout, rawContent);
+        writeLine(io.stdout, sanitizeTerminalOutput(rawContent));
       }
     }
   }
@@ -108,8 +108,8 @@ function writeStateResult(io, command, data) {
 function writeRestartSnapshot(io, data) {
   const id = data?.snapshot_id ?? data?.id ?? 'unknown';
   const expiry = data?.expires_at ?? (data?.ttl_seconds !== undefined ? `${data.ttl_seconds}s` : null) ?? 'none';
-  writeLine(io.stdout, `Restart snapshot ${id} saved.`);
-  writeLine(io.stdout, `Expiry: ${expiry}`);
+  writeLine(io.stdout, `Restart snapshot ${sanitizeTerminalOutput(id)} saved.`);
+  writeLine(io.stdout, `Expiry: ${sanitizeTerminalOutput(expiry)}`);
   const counts = [];
   if (data?.timeline_count !== undefined) counts.push(`timeline=${data.timeline_count}`);
   else if (Array.isArray(data?.timeline)) counts.push(`timeline=${data.timeline.length}`);
@@ -120,7 +120,7 @@ function writeRestartSnapshot(io, data) {
   if (data?.states_count !== undefined) counts.push(`states=${data.states_count}`);
   else if (Array.isArray(data?.states)) counts.push(`states=${data.states.length}`);
   if (counts.length) {
-    writeLine(io.stdout, `Counts: ${counts.join(', ')}`);
+    writeLine(io.stdout, `Counts: ${sanitizeTerminalOutput(counts.join(', '))}`);
   }
 }
 
@@ -139,7 +139,7 @@ function writeCloudSkillList(io, data) {
     const status = baseStatus && publication && baseStatus !== publication
       ? `${baseStatus} (${publication})`
       : (baseStatus ?? publication ?? 'unknown');
-    writeLine(io.stdout, `- ${name} (${slug}) · ${status}`);
+    writeLine(io.stdout, sanitizeTerminalOutput(`- ${name} (${slug}) · ${status}`));
   }
 }
 
@@ -147,22 +147,22 @@ function writeContextRecall(io, data, meta = {}) {
   const items = Array.isArray(data?.items) ? data.items : Array.isArray(data?.memories) ? data.memories : [];
   const budget = data?.budget ?? data?.usage ?? {};
   writeLine(io.stdout, `Recalled ${items.length} context ${items.length === 1 ? 'item' : 'items'}.`);
-  if (budget.used_tokens !== undefined || budget.max_tokens !== undefined) writeLine(io.stdout, `Token budget: ${budget.used_tokens ?? 'unknown'} / ${budget.max_tokens ?? 'unknown'}.`);
+  if (budget.used_tokens !== undefined || budget.max_tokens !== undefined) writeLine(io.stdout, sanitizeTerminalOutput(`Token budget: ${budget.used_tokens ?? 'unknown'} / ${budget.max_tokens ?? 'unknown'}.`));
 
   const anyExpanded = items.some((item) => item?.document_expanded || item?.expanded);
   if (anyExpanded) {
     for (const item of items) {
       if (typeof item?.content === 'string' && item.content) {
-        writeLine(io.stdout, item.content);
+        writeLine(io.stdout, sanitizeTerminalOutput(item.content));
       }
       if (item?.document_backed) {
-        const id = item?.memory_id ?? item?.document_id ?? item?.id ?? '';
+        const id = sanitizeTerminalOutput(item?.memory_id ?? item?.document_id ?? item?.id ?? '');
         if (item?.document_expanded || item?.expanded) {
           if (item?.content_truncated && id) {
             writeLine(io.stdout, `Full document: xmemo memory read ${id}`);
           }
         } else if (item?.expand_error) {
-          writeLine(io.stdout, `(failed to expand document: ${item.expand_error})`);
+          writeLine(io.stdout, `(failed to expand document: ${sanitizeTerminalOutput(item.expand_error)})`);
           if (id) writeLine(io.stdout, `Full document: xmemo memory read ${id}`);
         } else if (id) {
           writeLine(io.stdout, `Full document: xmemo memory read ${id}`);
@@ -171,22 +171,22 @@ function writeContextRecall(io, data, meta = {}) {
     }
   } else {
     if (typeof data?.context_text === 'string' && data.context_text) {
-      writeLine(io.stdout, data.context_text);
+      writeLine(io.stdout, sanitizeTerminalOutput(data.context_text));
     } else if (items.length === 0) {
       writeLine(io.stdout, 'No matching context was returned. Refine the query or adjust the current filters.');
     } else {
       for (const item of items) {
         if (typeof item?.content === 'string' && item.content) {
-          writeLine(io.stdout, item.content);
+          writeLine(io.stdout, sanitizeTerminalOutput(item.content));
         }
       }
     }
 
     for (const item of items) {
       if (item?.document_backed) {
-        const id = item?.memory_id ?? item?.document_id ?? item?.id ?? '';
+        const id = sanitizeTerminalOutput(item?.memory_id ?? item?.document_id ?? item?.id ?? '');
         if (item?.expand_error) {
-          writeLine(io.stdout, `(failed to expand document: ${item.expand_error})`);
+          writeLine(io.stdout, `(failed to expand document: ${sanitizeTerminalOutput(item.expand_error)})`);
           if (id) writeLine(io.stdout, `Full document: xmemo memory read ${id}`);
         } else if (id) {
           writeLine(io.stdout, `Full document: xmemo memory read ${id}`);
@@ -197,16 +197,16 @@ function writeContextRecall(io, data, meta = {}) {
 
   const allWarnings = [...(meta?.warnings ?? []), ...(data?.warnings ?? [])];
   for (const warning of allWarnings) {
-    writeLine(io.stderr, `Warning: ${warning}`);
+    writeLine(io.stderr, `Warning: ${sanitizeTerminalOutput(warning)}`);
   }
 }
 
 function writeKnowledgeRead(io, data) {
   const content = data?.revision?.canonical_content;
-  if (typeof content === 'string') writeLine(io.stdout, content);
+  if (typeof content === 'string') writeLine(io.stdout, sanitizeTerminalOutput(content));
   else writeLine(io.stdout, 'Knowledge revision has no readable content. Use --json to inspect the response.');
   const item = data?.item ?? {};
-  if (item.item_id ?? item.id) writeLine(io.stdout, `ID: ${item.item_id ?? item.id} · Revision: ${item.current_revision_id ?? 'unknown'}`);
+  if (item.item_id ?? item.id) writeLine(io.stdout, sanitizeTerminalOutput(`ID: ${item.item_id ?? item.id} · Revision: ${item.current_revision_id ?? 'unknown'}`));
 }
 
 function writeDreamList(io, data) {
@@ -227,9 +227,9 @@ function writeDreamList(io, data) {
 function writeDreamShow(io, data) {
   const run = data?.run ?? {};
   const items = Array.isArray(data?.items) ? data.items : [];
-  writeLine(io.stdout, `Dream run ${run.run_id ?? run.id ?? 'unknown'}: ${run.status ?? 'unknown'} · ${items.length} candidate(s).`);
-  for (const item of items) writeLine(io.stdout, `- ${item.title ?? item.summary ?? item.id ?? 'Unnamed candidate'} [${item.id ?? 'unknown'}]`);
-  if (items.length) writeLine(io.stdout, `Review and apply one: xmemo dream apply ${run.run_id ?? run.id} --item <candidate-id> --from <view.json>`);
+  writeLine(io.stdout, sanitizeTerminalOutput(`Dream run ${run.run_id ?? run.id ?? 'unknown'}: ${run.status ?? 'unknown'} · ${items.length} candidate(s).`));
+  for (const item of items) writeLine(io.stdout, sanitizeTerminalOutput(`- ${item.title ?? item.summary ?? item.id ?? 'Unnamed candidate'} [${item.id ?? 'unknown'}]`).replace(/\s+/gu, ' '));
+  if (items.length) writeLine(io.stdout, `Review and apply one: xmemo dream apply ${sanitizeTerminalOutput(run.run_id ?? run.id)} --item <candidate-id> --from <view.json>`);
 }
 
 function writeDreamDigest(io, data) {
@@ -289,15 +289,15 @@ function writeCloudSkillShow(io, data, meta) {
   const skill = data?.skill ?? {};
   const revision = data?.displayed_revision ?? {};
   const components = Array.isArray(data?.components) ? data.components : [];
-  writeLine(io.stdout, `${skill.name ?? skill.slug ?? skill.skill_id ?? 'Cloud Skill'} · ${revision.status ?? 'unknown'} revision ${revision.revision_id ?? 'unknown'}.`);
+  writeLine(io.stdout, sanitizeTerminalOutput(`${skill.name ?? skill.slug ?? skill.skill_id ?? 'Cloud Skill'} · ${revision.status ?? 'unknown'} revision ${revision.revision_id ?? 'unknown'}.`));
   const scripts = components.filter((component) => String(component?.type ?? '').toLowerCase() === 'script').map((component) => component.logical_path).filter(Boolean);
-  if (scripts.length) writeLine(io.stdout, `Scripts: ${scripts.join(', ')}`);
+  if (scripts.length) writeLine(io.stdout, sanitizeTerminalOutput(`Scripts: ${scripts.join(', ')}`));
   else writeLine(io.stdout, 'This skill has readable instructions but no executable script.');
-  for (const warning of meta.warnings ?? []) writeLine(io.stderr, `Warning: ${warning}`);
+  for (const warning of meta.warnings ?? []) writeLine(io.stderr, `Warning: ${sanitizeTerminalOutput(warning)}`);
 }
 
 function writeCloudSkillRender(io, data, meta = {}) {
-  for (const warning of meta.warnings ?? []) writeLine(io.stderr, `Warning: ${warning}`);
+  for (const warning of meta.warnings ?? []) writeLine(io.stderr, `Warning: ${sanitizeTerminalOutput(warning)}`);
   const rendered = typeof data?.rendered_content === 'string'
     ? data.rendered_content
     : typeof data?.content === 'string'
@@ -306,14 +306,25 @@ function writeCloudSkillRender(io, data, meta = {}) {
   writeLine(io.stdout, sanitizeTerminalOutput(rendered));
 }
 
+// Server-supplied text is untrusted: strip ANSI/OSC sequences and control
+// characters before it reaches the terminal. A lone carriage return is removed
+// too, because it lets a value overwrite the line it is printed on.
 function sanitizeTerminalOutput(text) {
-  return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '');
+  return String(text)
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
+    .replace(/\r(?!\n)/g, '');
+}
+
+// Truncates by code point so a surrogate pair is never cut in half.
+function truncatePreview(text, maxLength) {
+  const chars = Array.from(text);
+  return chars.length > maxLength ? `${chars.slice(0, maxLength - 3).join('')}...` : text;
 }
 
 function writeCloudSkillRun(io, data) {
-  writeLine(io.stdout, `Cloud Skill run: ${data?.status ?? 'unknown'} · exit code ${data?.exit_code ?? 'unknown'}.`);
+  writeLine(io.stdout, sanitizeTerminalOutput(`Cloud Skill run: ${data?.status ?? 'unknown'} · exit code ${data?.exit_code ?? 'unknown'}.`));
   const output = data?.output ?? data?.stdout;
-  if (typeof output === 'string' && output) writeLine(io.stdout, output);
+  if (typeof output === 'string' && output) writeLine(io.stdout, sanitizeTerminalOutput(output));
   if (data?.output_truncated) writeLine(io.stderr, 'Warning: remote output was truncated. Use --json to inspect response metadata.');
 }
 
@@ -432,7 +443,7 @@ function writeProjectContext(io, data) {
   const pid = data?.project_id ?? data?.project?.id ?? 'project';
   writeLine(io.stdout, `Project context pack: ${sanitizeTerminalOutput(pid)}`);
   if (typeof data?.context_text === 'string' && data.context_text) {
-    writeLine(io.stdout, data.context_text);
+    writeLine(io.stdout, sanitizeTerminalOutput(data.context_text));
     return;
   }
   const todos = Array.isArray(data?.todos) ? data.todos.length : undefined;
@@ -532,18 +543,18 @@ function writeMemorySearch(io, data, meta) {
   }
   writeLine(io.stdout, `Found ${results.length} matching ${results.length === 1 ? 'memory' : 'memories'}.`);
   for (const [index, item] of results.entries()) {
-    const id = item?.memory_id ?? item?.id ?? 'unknown';
-    const location = item?.path ?? item?.memory_path ?? 'unknown path';
-    const content = typeof item?.content === 'string' ? item.content.replace(/\s+/gu, ' ').trim() : '(content unavailable)';
+    const id = sanitizeTerminalOutput(item?.memory_id ?? item?.id ?? 'unknown');
+    const location = sanitizeTerminalOutput(item?.path ?? item?.memory_path ?? 'unknown path');
+    const content = typeof item?.content === 'string' ? sanitizeTerminalOutput(item.content).replace(/\s+/gu, ' ').trim() : '(content unavailable)';
     writeLine(io.stdout, `${index + 1}. ${location}  [${id}]`);
-    writeLine(io.stdout, `   ${content.length > 180 ? `${content.slice(0, 177)}...` : content}`);
+    writeLine(io.stdout, `   ${truncatePreview(content, 180)}`);
     if (item?.document_backed) {
       if (item?.document_expanded || item?.expanded) {
         if (item?.content_truncated) {
           writeLine(io.stdout, `   Full document: xmemo memory read ${id}`);
         }
       } else if (item?.expand_error) {
-        writeLine(io.stdout, `   (failed to expand document: ${item.expand_error})`);
+        writeLine(io.stdout, `   (failed to expand document: ${sanitizeTerminalOutput(item.expand_error)})`);
         writeLine(io.stdout, `   Full document: xmemo memory read ${id}`);
       } else {
         writeLine(io.stdout, `   Full document: xmemo memory read ${id}`);
@@ -554,8 +565,8 @@ function writeMemorySearch(io, data, meta) {
 }
 
 export function writeHumanServiceFailure(io, error) {
-  writeLine(io.stderr, `Error: ${error.message}`);
+  writeLine(io.stderr, `Error: ${sanitizeTerminalOutput(error.message)}`);
   if (error?.outcome === 'unknown') writeLine(io.stderr, 'Remote change may have happened, but it was not confirmed. Do not automatically repeat the write.');
-  if (error?.data?.run_id) writeLine(io.stderr, `Run: ${error.data.run_id}`);
-  if (error?.nextAction) writeLine(io.stderr, `Next: ${error.nextAction}`);
+  if (error?.data?.run_id) writeLine(io.stderr, `Run: ${sanitizeTerminalOutput(error.data.run_id)}`);
+  if (error?.nextAction) writeLine(io.stderr, `Next: ${sanitizeTerminalOutput(error.nextAction)}`);
 }

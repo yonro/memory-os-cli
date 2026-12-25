@@ -96,7 +96,8 @@
     ],
     "verify": {
       "command": "dsh",
-      "args": ["--dump-config"]
+      "args": ["--dump-config"],
+      "match": "xmemo"
     },
     "docs": "https://github.com/yonro/xmemo-deepseek-plugin",
     "note": "published npm package dsh-xmemo@0.1.0; requires --profile <name>",
@@ -126,7 +127,8 @@
     ],
     "verify": {
       "command": "gemini",
-      "args": ["extensions", "list"]
+      "args": ["extensions", "list"],
+      "match": "xmemo"
     },
     "docs": "https://github.com/yonro/xmemo-gemini-cli",
     "note": "pinned to commit 39e25b185b5157490d1683e4ca8c5c5fb1312a88 via --ref",

@@ -126,13 +126,26 @@ export async function handleAuthManage(ctx) {
             console.log(safeJson(payload));
           } else {
             const scopes = Array.isArray(data.scopes) ? data.scopes : [];
-            console.log(`Status: Logged in (verified)\nCredential Source: ${credentialSource}\nScopes: ${scopes.join(', ')}${formatConnectionUsageLine(connectionUsage)}`);
+            console.log(`Status: Logged in (verified)\nCredential Source: ${credentialSource}\nScopes: ${scopes.map((scope) => sanitizeTerminalText(scope)).join(', ')}${formatConnectionUsageLine(connectionUsage)}`);
           }
         } else {
+          // Only an authentication refusal proves the token is bad; an outage or
+          // rate limit must not tell callers to discard a working credential.
+          const rejected = res.statusCode === 401 || res.statusCode === 403;
+          const detail = data ? apiErrorMessage(data, '') : '';
           if (options.json) {
-            console.log(safeJson({ status: 'invalid', credential_source: credentialSource }));
+            console.log(safeJson(rejected
+              ? { status: 'invalid', credential_source: credentialSource }
+              : {
+                  status: 'unverified',
+                  credential_source: credentialSource,
+                  http_status: res.statusCode,
+                  ...(detail ? { message: detail } : {}),
+                }));
+          } else if (rejected) {
+            console.error(`Status: Invalid or expired token.${detail ? ` ${detail}` : ''}`);
           } else {
-            console.error(`Status: Invalid or expired token.${data ? ` ${apiErrorMessage(data, '')}` : ''}`);
+            console.error(`Status: Could not verify the token (HTTP ${res.statusCode}); it may still be valid.${detail ? ` ${detail}` : ''}`);
           }
           const exitCode = exitCodeForHttpStatus(res.statusCode);
           process.exit(exitCode);
@@ -222,7 +235,10 @@ export async function handleAuthManage(ctx) {
         }
         process.exit(EXIT_CODE.SUCCESS);
       }
-      const status = await claimStatus(options.baseUrl, credential, options);
+      const status = await claimStatus(options.baseUrl, credential, {
+        ...options,
+        quietInterimStatus: subcommand === 'claim-confirm',
+      });
       if (subcommand === 'claim-confirm' && !status.formal_token) {
         const confirmation_token = status.confirmation_token || credential.pending_confirmation_token;
         if (!confirmation_token) {

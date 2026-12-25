@@ -403,6 +403,26 @@ export function findAllProfileSections(content) {
   return all;
 }
 
+// Joins two pieces of the target file where a profile section was removed or
+// replaced. Only the blank lines that meet at this seam are capped at one
+// blank line; blank-line runs elsewhere in the user's file are left untouched.
+function joinAtSeam(before, after, eol) {
+  const trailing = /(?:\r?\n)*$/.exec(before)[0];
+  const leading = /^(?:\r?\n)*/.exec(after)[0];
+  const newlineCount = (trailing.match(/\n/g)?.length ?? 0) + (leading.match(/\n/g)?.length ?? 0);
+  if (newlineCount <= 2) return before + after;
+  return `${before.slice(0, before.length - trailing.length)}${eol}${eol}${after.slice(leading.length)}`;
+}
+
+function replaceProfileSections(existing, sections, replacement, eol) {
+  const pieces = [existing.slice(0, sections[0].start), replacement];
+  for (let i = 0; i < sections.length - 1; i++) {
+    pieces.push(existing.slice(sections[i].end, sections[i + 1].start));
+  }
+  pieces.push(existing.slice(sections[sections.length - 1].end));
+  return pieces.slice(1).reduce((text, piece) => joinAtSeam(text, piece, eol), pieces[0]);
+}
+
 export async function profileInstallResult(clientId, targetPath, options = {}) {
   const config = profileClientConfig(clientId);
   if (!config) {
@@ -417,12 +437,7 @@ export async function profileInstallResult(clientId, targetPath, options = {}) {
   let nextText;
 
   if (sections.length > 0) {
-    nextText = existing.slice(0, sections[0].start) + formattedBlock;
-    for (let i = 0; i < sections.length - 1; i++) {
-      nextText += existing.slice(sections[i].end, sections[i + 1].start);
-    }
-    nextText += existing.slice(sections[sections.length - 1].end);
-    nextText = nextText.replace(/(?:\r?\n){3,}/g, `${eol}${eol}`);
+    nextText = replaceProfileSections(existing, sections, formattedBlock, eol);
     if (!nextText.endsWith('\n') && nextText.length > 0) {
       nextText += eol;
     }
@@ -531,12 +546,7 @@ export async function profileUninstallResult(clientId, targetPath, options = {})
 
   if (sections.length > 0) {
     const eol = existing.includes('\r\n') ? '\r\n' : '\n';
-    let nextText = existing.slice(0, sections[0].start);
-    for (let i = 0; i < sections.length - 1; i++) {
-      nextText += existing.slice(sections[i].end, sections[i + 1].start);
-    }
-    nextText += existing.slice(sections[sections.length - 1].end);
-    nextText = nextText.replace(/(?:\r?\n){3,}/g, `${eol}${eol}`);
+    let nextText = replaceProfileSections(existing, sections, '', eol);
     if (nextText.trim().length === 0) {
       nextText = '';
     } else if (!nextText.endsWith('\n')) {

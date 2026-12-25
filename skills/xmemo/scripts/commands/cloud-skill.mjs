@@ -3,7 +3,7 @@ import {
   exitCodeForError,
   REST_ROUTES,
 } from '../lib/core.mjs';
-import { flushJsonAndExit } from '../lib/document-stub.mjs';
+import { flushJsonAndExit, flushTextAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest,
   handleRestError,
@@ -197,14 +197,14 @@ export async function handleCloudSkill(ctx) {
       console.log(`- Scope: ${skillScope}`);
       if (pubRev) {
         const revId = sanitizeTerminalText(pubRev.revision_id || '');
-        console.log(`- Published Revision: #${pubRev.revision_number} (${revId})`);
+        console.log(`- Published Revision: #${sanitizeTerminalText(pubRev.revision_number)} (${revId})`);
         if (pubRev.published_at) {
           console.log(`  Published At: ${sanitizeTerminalText(pubRev.published_at)}`);
         }
       }
       if (latestRev && (!pubRev || latestRev.revision_id !== pubRev.revision_id)) {
         const revId = sanitizeTerminalText(latestRev.revision_id || '');
-        console.log(`- Latest Revision: #${latestRev.revision_number} (${revId})`);
+        console.log(`- Latest Revision: #${sanitizeTerminalText(latestRev.revision_number)} (${revId})`);
       }
       if (components.length > 0) {
         console.log(`- Components (${components.length}):`);
@@ -256,8 +256,7 @@ export async function handleCloudSkill(ctx) {
       }
 
       console.log(UNTRUSTED_CONTEXT_TERMINAL_WARNING);
-      console.log(sanitizeTerminalText(data.rendered_content ?? ''));
-      process.exit(EXIT_CODE.SUCCESS);
+      return flushTextAndExit(sanitizeTerminalText(data.rendered_content ?? ''), EXIT_CODE.SUCCESS);
     } catch (e) {
       console.error('Render cloud skill failed:', describeError(e));
       process.exit(exitCodeForError(e));

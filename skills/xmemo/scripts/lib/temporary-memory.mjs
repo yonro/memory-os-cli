@@ -100,10 +100,21 @@ export async function claimStatus(baseUrl, credential, options) {
       allowPlaintext: plaintextStorageAllowed(options, credential),
       warn: options.allowPlaintext && !credential.plaintext_storage_consent,
     });
-    console.log('✅ Formal XMemo credential received and stored in the explicitly approved user credential file. Temporary access has been replaced.');
+    if (options.json) {
+      console.log(safeJson({
+        status: typeof data.status === 'string' && data.status ? data.status : 'claimed',
+        formal_credential_stored: true,
+      }));
+    } else {
+      console.log('✅ Formal XMemo credential received and stored in the explicitly approved user credential file. Temporary access has been replaced.');
+    }
     return data;
   }
-  if (options.json) console.log(safeJson(data));
-  else console.log(`Claim status: ${sanitizeTerminalText(data.status || 'unknown')}`);
+  if (options.json) {
+    // `quietInterimStatus` keeps a multi-step flow to exactly one JSON document on stdout.
+    if (!options.quietInterimStatus) console.log(safeJson(data));
+  } else {
+    console.log(`Claim status: ${sanitizeTerminalText(data.status || 'unknown')}`);
+  }
   return data;
 }

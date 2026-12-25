@@ -20,7 +20,7 @@ export function writeHelp(io) {
   writeLine(io.stdout, '      Guided first-run setup across account, clients, skills, and plugins.');
   writeLine(io.stdout, '');
   writeLine(io.stdout, 'Connect agents');
-  writeLine(io.stdout, `  ${COMMAND_NAME} setup [<client>...] [--all] [--dry-run] [--yes] [--force] [--json]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} setup [<client>] [--all] [--dry-run] [--yes] [--force] [--json]`);
   writeLine(io.stdout, '      Configure detected or specified clients (MCP, skills, plugins, profiles).');
   writeLine(io.stdout, `  ${COMMAND_NAME} mcp install|remove|status [<client>] ...`);
   writeLine(io.stdout, '      Inspect or configure MCP server connections directly.');
@@ -73,7 +73,7 @@ export function writeHelp(io) {
   writeLine(io.stdout, '      Probe hosted service endpoints and inspect client integration status.');
   writeLine(io.stdout, `  ${COMMAND_NAME} update [--dry-run]`);
   writeLine(io.stdout, '      Check or apply the latest npm package update.');
-  writeLine(io.stdout, `  ${COMMAND_NAME} uninstall [<client>...] [--all] [--yes] [--profiles] [--dry-run]`);
+  writeLine(io.stdout, `  ${COMMAND_NAME} uninstall [<client>] [--all] [--yes] [--profiles] [--dry-run]`);
   writeLine(io.stdout, '      Remove XMemo configurations from agents.');
   writeLine(io.stdout, `  ${COMMAND_NAME} env [--example]`);
   writeLine(io.stdout, '      Show active environment configuration and overrides.');

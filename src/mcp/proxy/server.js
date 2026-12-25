@@ -21,7 +21,7 @@ import { assertServiceOrigin } from '../../api/client.js';
 import { assertCredentialOrigin } from '../../api/service-context.js';
 import { credentialsPath, readStoredCredential, resolveCredentialToken, resolveEnvironmentToken, validateToken } from '../../network/auth.js';
 import { baseUrlOption } from '../../network/base-url.js';
-import { endpointUrl } from '../../network/http.js';
+import { endpointUrl, sanitizeHeaderValue } from '../../network/http.js';
 import { UsageError } from '../../core/errors.js';
 import { writeLine } from '../../core/io.js';
 import { atomicWriteFile, closeServer, parseJsonConfig, readAll, readTextIfExists, waitForShutdown } from '../../core/runtime.js';
@@ -188,10 +188,10 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
       [AGENT_INSTANCE_HEADER]: identity.agentInstanceId,
       'user-agent': `XMemo-CLI-Proxy/${CLI_VERSION} (+https://github.com/yonro/memory-os-cli)`
     };
-    const delDevId = typeof io.env?.[DEVICE_ID_ENV_VAR] === 'string' ? io.env[DEVICE_ID_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
-    const delDevLabel = typeof io.env?.[DEVICE_LABEL_ENV_VAR] === 'string' ? io.env[DEVICE_LABEL_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
-    if (delDevId) deleteHeaders[DEVICE_ID_HEADER] = delDevId.slice(0, 256);
-    if (delDevLabel) deleteHeaders[DEVICE_LABEL_HEADER] = delDevLabel.slice(0, 256);
+    const delDevId = sanitizeHeaderValue(io.env?.[DEVICE_ID_ENV_VAR]);
+    const delDevLabel = sanitizeHeaderValue(io.env?.[DEVICE_LABEL_ENV_VAR]);
+    if (delDevId) deleteHeaders[DEVICE_ID_HEADER] = delDevId;
+    if (delDevLabel) deleteHeaders[DEVICE_LABEL_HEADER] = delDevLabel;
     const delSessionId = request.headers['mcp-session-id'];
     if (delSessionId) {
       const cleanSession = Array.isArray(delSessionId) ? delSessionId[0] : delSessionId;
@@ -250,10 +250,10 @@ export async function handleMcpProxyRequest({ request, response, mcpUrl, token, 
     [AGENT_INSTANCE_HEADER]: identity.agentInstanceId,
     'user-agent': `XMemo-CLI-Proxy/${CLI_VERSION} (+https://github.com/yonro/memory-os-cli)`
   };
-  const postDevId = typeof io.env?.[DEVICE_ID_ENV_VAR] === 'string' ? io.env[DEVICE_ID_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
-  const postDevLabel = typeof io.env?.[DEVICE_LABEL_ENV_VAR] === 'string' ? io.env[DEVICE_LABEL_ENV_VAR].replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() : '';
-  if (postDevId) upstreamHeaders[DEVICE_ID_HEADER] = postDevId.slice(0, 256);
-  if (postDevLabel) upstreamHeaders[DEVICE_LABEL_HEADER] = postDevLabel.slice(0, 256);
+  const postDevId = sanitizeHeaderValue(io.env?.[DEVICE_ID_ENV_VAR]);
+  const postDevLabel = sanitizeHeaderValue(io.env?.[DEVICE_LABEL_ENV_VAR]);
+  if (postDevId) upstreamHeaders[DEVICE_ID_HEADER] = postDevId;
+  if (postDevLabel) upstreamHeaders[DEVICE_LABEL_HEADER] = postDevLabel;
   const sessionId = request.headers['mcp-session-id'];
   if (sessionId) {
     const cleanSession = Array.isArray(sessionId) ? sessionId[0] : sessionId;

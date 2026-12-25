@@ -1,6 +1,6 @@
 import { CLI_VERSION, COMMAND_NAME, DEVICE_ID_HEADER, DEVICE_LABEL_HEADER } from '../core/constants.js';
 import { UsageError } from '../core/errors.js';
-import { endpointUrl, normalizeBaseUrl } from '../network/http.js';
+import { endpointUrl, normalizeBaseUrl, sanitizeHeaderValue } from '../network/http.js';
 import { isLoopbackHostname, sanitizeSensitiveValue } from '../shared/origin-guard.js';
 import { ContractRequiredError, InterruptedError, ServiceClientError, UnknownOutcomeError, classifyHttpFailure } from './errors.js';
 
@@ -8,9 +8,7 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 function sanitizeAttributionHeader(value, maxLen = 256) {
-  if (typeof value !== 'string') return '';
-  const cleaned = value.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim();
-  return cleaned.slice(0, maxLen);
+  return sanitizeHeaderValue(value, maxLen);
 }
 
 export function normalizeIfMatch(rawValue) {

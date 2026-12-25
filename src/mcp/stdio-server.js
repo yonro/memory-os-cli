@@ -26,8 +26,8 @@ import {
   TOKEN_ENV_VAR
 } from '../core/constants.js';
 import { credentialsPath, readStoredCredential } from '../network/auth.js';
-import { endpointUrl } from '../network/http.js';
-import { isLoopbackHostname, isSurrogateToken, looksLikeOpenClawSentinel } from '../shared/origin-guard.js';
+import { endpointUrl, sanitizeHeaderValue } from '../network/http.js';
+import { isLoopbackHostname, isSurrogateToken, looksLikeOpenClawSentinel, sanitizeSensitiveValue } from '../shared/origin-guard.js';
 
 // ---------------------------------------------------------------------------
 // Static tool metadata — returned when remote is unreachable or unauthenticated
@@ -791,6 +791,7 @@ export async function startStdioServer(env = process.env, options = {}) {
     tokenSource: 'credential-file',
     credential: null,
     credentialMtimeMs: -1,
+    credentialError: null,
     originError: baseUrlError,
     sessionId: null,
     probed: false,
@@ -847,7 +848,7 @@ export async function startStdioServer(env = process.env, options = {}) {
             writeResponse(responses);
           }
         } catch (err) {
-          writeResponse(makeError(null, -32603, `Internal error: ${err.message}`));
+          writeResponse(makeError(null, -32603, `Internal error: ${safeErrorMessage(err, ctx)}`));
         }
         return;
       }
@@ -858,7 +859,10 @@ export async function startStdioServer(env = process.env, options = {}) {
           writeResponse(response);
         }
       } catch (err) {
-        writeResponse(makeError(parsed?.id ?? null, -32603, `Internal error: ${err.message}`));
+        const isNotification = parsed && typeof parsed === 'object' && !Object.prototype.hasOwnProperty.call(parsed, 'id');
+        if (!isNotification) {
+          writeResponse(makeError(parsed?.id ?? null, -32603, `Internal error: ${safeErrorMessage(err, ctx)}`));
+        }
       }
     });
   };
@@ -945,7 +949,16 @@ async function refreshContextAuth(ctx) {
       mtimeMs = 0;
     }
     if (mtimeMs !== ctx.credentialMtimeMs) {
-      ctx.credential = await readStoredCredential(ctx.env);
+      ctx.credentialError = null;
+      try {
+        ctx.credential = await readStoredCredential(ctx.env);
+      } catch {
+        // A corrupt credential file means "no usable credential": keep serving
+        // static discovery. The parser message can quote file content (which
+        // may include token bytes), so only the path is reported.
+        ctx.credential = null;
+        ctx.credentialError = new Error(`Stored credential file is unreadable or not valid JSON: ${credFile}. Run \`xmemo login\` to replace it.`);
+      }
       ctx.token = normalizeToken(ctx.credential?.token);
       ctx.tokenSource = 'credential-file';
       ctx.credentialMtimeMs = mtimeMs;
@@ -959,6 +972,12 @@ async function refreshContextAuth(ctx) {
   }
 
   ctx.originError = null;
+  if (ctx.token && /[^\x21-\x7e]/.test(ctx.token)) {
+    // Never hand such a token to fetch(): its header-validation error quotes
+    // the full Authorization value.
+    ctx.originError = new Error(`The configured XMemo token contains whitespace, control, or non-ASCII characters and cannot be sent. Check ${TOKEN_ENV_VAR} or run \`xmemo login\`.`);
+    return;
+  }
   if (ctx.token) {
     const hasBoundOrigin = Boolean(ctx.credential?.metadata?.baseUrl || ctx.credential?.metadata?.origin);
     const isLoopbackTarget = isLoopbackHostname(new URL(ctx.baseUrl).hostname);
@@ -989,6 +1008,13 @@ function normalizeToken(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Error text is written to the MCP client; it must never carry the credential.
+function safeErrorMessage(error, ctx) {
+  let message = String(error?.message ?? error ?? 'unknown error');
+  if (ctx?.token) message = message.split(ctx.token).join('[REDACTED]');
+  return sanitizeSensitiveValue(message).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 400);
+}
+
 function canAttemptRemote(ctx) {
   return Boolean(ctx.token && !ctx.originError && Date.now() >= ctx.remoteCooldownUntil);
 }
@@ -1002,6 +1028,9 @@ async function processSingleMessage(request, ctx) {
   if (response && response._sessionId) {
     ctx.sessionId = response._sessionId;
     delete response._sessionId;
+  }
+  if (response && response._sessionExpired) {
+    delete response._sessionExpired;
   }
   return response;
 }
@@ -1057,6 +1086,7 @@ async function handleRequest(request, ctx) {
     case 'ping':
       return makeResult(id, {});
     default:
+      await ensureRemoteProbed(ctx);
       if (canAttemptRemote(ctx)) {
         return await forwardToRemote(request, ctx);
       }
@@ -1073,11 +1103,8 @@ function buildStdioAttributionHeaders(env = {}) {
     [DEVICE_LABEL_ENV_VAR, DEVICE_LABEL_HEADER]
   ];
   for (const [envKey, headerName] of pairs) {
-    const raw = env?.[envKey];
-    if (typeof raw === 'string') {
-      const cleaned = raw.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 256);
-      if (cleaned) out[headerName] = cleaned;
-    }
+    const cleaned = sanitizeHeaderValue(env?.[envKey]);
+    if (cleaned) out[headerName] = cleaned;
   }
   return out;
 }
@@ -1216,6 +1243,9 @@ async function handleToolsCall(id, params, ctx) {
     return makeError(id, -32002, ctx.baseUrlError.message);
   }
   if (!ctx.token) {
+    if (ctx.credentialError) {
+      return makeError(id, -32002, ctx.credentialError.message);
+    }
     return makeError(id, -32002,
       `Authentication required. Set the ${TOKEN_ENV_VAR} environment variable or run: xmemo login`
     );
@@ -1223,10 +1253,24 @@ async function handleToolsCall(id, params, ctx) {
   if (ctx.originError) {
     return makeError(id, -32002, ctx.originError.message);
   }
-  return await forwardToRemote(
-    { jsonrpc: '2.0', id, method: 'tools/call', params },
-    ctx
-  );
+  // A session is only established by initialize/tools/list. Establish it here
+  // too, so a credential that appears mid-session or an expired remote session
+  // does not leave every later call session-less.
+  await ensureRemoteProbed(ctx);
+  const request = { jsonrpc: '2.0', id, method: 'tools/call', params };
+  const response = await forwardToRemote(request, ctx);
+  if (response?._sessionExpired) {
+    delete response._sessionExpired;
+    // HTTP 404 for an unknown session means the call was not processed, so it
+    // is safe to replay it once on a fresh session.
+    await ensureRemoteProbed(ctx);
+    if (ctx.sessionId) {
+      const retried = await forwardToRemote(request, ctx);
+      if (retried) delete retried._sessionExpired;
+      return retried;
+    }
+  }
+  return response;
 }
 
 // ---------------------------------------------------------------------------
@@ -1329,15 +1373,19 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
           'Authentication failed (HTTP 401). Verify your token: xmemo account status --verify'
         );
       }
+      let sessionExpired = false;
       if (response.status === 404 && ctx.sessionId && request.method !== 'initialize') {
         // MCP Streamable HTTP session expired; clear sessionId so next call re-establishes
         ctx.sessionId = null;
         ctx.probed = false;
+        sessionExpired = true;
       }
       if (response.status >= 500) {
         ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
       }
-      return makeError(request.id, -32603, `Remote server returned HTTP ${response.status}`);
+      const httpError = makeError(request.id, -32603, `Remote server returned HTTP ${response.status}`);
+      if (sessionExpired) httpError._sessionExpired = true;
+      return httpError;
     }
 
     ctx.remoteCooldownUntil = 0;
@@ -1346,6 +1394,10 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
     if (newSessionId && result && typeof result === 'object') {
       result._sessionId = newSessionId;
     }
+    if ((result === null || result === undefined) && hasRequestId) {
+      // Every request with an id must be answered, or the client waits forever.
+      return makeError(request.id, -32603, `Remote server returned an empty response (HTTP ${response.status})`);
+    }
     return result;
   } catch (error) {
     if (controller.signal.aborted && requestKey !== null && ctx.cancelledRequests.has(requestKey)) {
@@ -1353,7 +1405,7 @@ async function forwardToRemote(request, ctx, { timeoutMs = 30000 } = {}) {
       return makeError(request.id, -32800, 'Request cancelled');
     }
     ctx.remoteCooldownUntil = Date.now() + REMOTE_RETRY_COOLDOWN_MS;
-    return makeError(request.id, -32603, `Remote request failed: ${error.message}`);
+    return makeError(request.id, -32603, `Remote request failed: ${safeErrorMessage(error, ctx)}`);
   } finally {
     clearTimeout(timer);
     if (requestKey !== null) {

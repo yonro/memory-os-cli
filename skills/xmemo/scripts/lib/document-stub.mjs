@@ -17,13 +17,21 @@ export const MAX_EXPAND_CHARS = 20000;
  * @param {number} [exitCode=0]
  */
 export function flushJsonAndExit(data, exitCode = 0) {
-  const flushed = process.stdout.write(safeJson(data) + '\n', () => {
+  flushTextAndExit(safeJson(data), exitCode);
+}
+
+/**
+ * Writes one final line to stdout and exits only after the stream accepted it.
+ * A slow pipe reader applies backpressure; exiting on a timer instead of the
+ * write callback would cut the output short while still reporting success.
+ *
+ * @param {string} text
+ * @param {number} [exitCode=0]
+ */
+export function flushTextAndExit(text, exitCode = 0) {
+  process.stdout.write(`${text}\n`, () => {
     process.exit(exitCode);
   });
-  if (!flushed) {
-    const timer = setTimeout(() => process.exit(exitCode), 1000);
-    if (timer.unref) timer.unref();
-  }
 }
 
 /**

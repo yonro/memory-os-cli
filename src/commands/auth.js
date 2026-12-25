@@ -406,7 +406,7 @@ function writeCredentialStatus(report, io, { mode }) {
     writeLine(io.stdout, `Credential encryption: ${report.userCredentialFile.encryption}`);
   }
   if (report.account) {
-    writeLine(io.stdout, `Account: ${formatAccount(report.account)}`);
+    writeLine(io.stdout, `Account: ${sanitizeTerminalText(formatAccount(report.account), 256)}`);
   }
   writeLine(io.stdout, report.loggedIn ? 'Credential is ready; token value remains hidden.' : `Run \`${loginCmd}\` to sign in.`);
 }

@@ -122,7 +122,9 @@ export function sanitizeSensitiveValue(value) {
   if (/\bBearer\s+[^\s"'>]+/i.test(sanitized)) {
     sanitized = sanitized.replace(/\bBearer\s+[^\s"'>]+/gi, 'Bearer [REDACTED]');
   }
-  sanitized = sanitized.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1[REDACTED]@');
+  // The scheme is length-bounded: an unbounded `[a-z0-9+.-]*` rescans a long
+  // alphanumeric run from every start position (quadratic on hex/base64 blobs).
+  sanitized = sanitized.replace(/([a-z][a-z0-9+.-]{0,31}:\/\/)([^/\s@]+)@/gi, '$1[REDACTED]@');
   return sanitized;
 }
 

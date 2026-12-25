@@ -434,18 +434,25 @@ export async function initCommand(args, io, options = {}) {
       }
 
       if (acceptMcp) {
-        if (exists && configPath) {
-          const backupPath = `${path.resolve(configPath)}.xmemo.bak`;
-          await atomicWriteFile(backupPath, existingConfig, { mode: 0o600 });
-          mcpPlan.backupPath = backupPath;
-          if (!json) {
-            writeLine(io.stdout, `     Created backup at ${backupPath}`);
-          }
-        }
         if (typeof client.mcp.writeConfig === 'function') {
           try {
             const liveIdentity = await agentIdentity(client.id, io.env);
             await client.mcp.writeConfig(configPath, targetUrl, liveIdentity, { force: false });
+            // Keep the pre-change file only when this write really changed it.
+            // Backing up unconditionally let a re-run, or a second client that
+            // shares the same config file, replace the original backup with
+            // the already-modified config.
+            if (exists && configPath) {
+              const afterWrite = await readTextIfExists(path.resolve(configPath));
+              if (afterWrite !== existingConfig) {
+                const backupPath = `${path.resolve(configPath)}.xmemo.bak`;
+                await atomicWriteFile(backupPath, existingConfig, { mode: 0o600 });
+                mcpPlan.backupPath = backupPath;
+                if (!json) {
+                  writeLine(io.stdout, `     Created backup at ${backupPath}`);
+                }
+              }
+            }
             mcpPlan.status = 'completed';
             if (!json) {
               writeLine(io.stdout, `     ✓ Configured MCP server in ${configPath}`);
@@ -560,7 +567,7 @@ export async function initCommand(args, io, options = {}) {
         if (pluginObj.kind === 'native-cli') {
           writeLine(io.stdout, `     Install command: ${pluginObj.install.join(' ')}`);
         } else if (pluginObj.kind === 'git-dir') {
-          writeLine(io.stdout, `     Git repository: https://github.com/${pluginObj.repo}.git (tag ${pluginObj.tag})`);
+          writeLine(io.stdout, `     Git repository: https://github.com/${pluginObj.repo}.git (${pluginObj.tag ? `tag ${pluginObj.tag}` : `commit ${pluginObj.commit ?? 'pinned'}`})`);
         } else if (pluginObj.kind === 'marketplace' || pluginObj.kind === 'manual') {
           writeLine(io.stdout, `     Marketplace / Manual: ${pluginObj.docs || `https://github.com/${pluginObj.repo}`}`);
         } else if (pluginObj.kind === 'mcp') {
@@ -588,14 +595,32 @@ export async function initCommand(args, io, options = {}) {
           if (!json) {
             writeLine(io.stdout, `     ✓ Plugin uses MCP configuration.`);
           }
+        } else if (pluginObj.kind === 'marketplace' || pluginObj.kind === 'manual') {
+          // Nothing can be installed from the CLI for these kinds. Show the
+          // steps instead of reporting an install that never happened.
+          pluginPlan.status = 'manual';
+          pluginPlan.steps = Array.isArray(pluginObj.steps) ? pluginObj.steps : [];
+          pluginPlan.docs = pluginObj.docs ?? null;
+          if (!json) {
+            writeLine(io.stdout, '     Manual installation required:');
+            pluginPlan.steps.forEach((step, index) => writeLine(io.stdout, `       ${index + 1}. ${step}`));
+            if (pluginPlan.docs) {
+              writeLine(io.stdout, `     Docs: ${pluginPlan.docs}`);
+            }
+          }
         } else {
           try {
-            const { subIo } = createSubIo(io);
+            const { subIo, getStdout } = createSubIo(io);
             const code = await pluginCommand(['install', pluginObj.id, '--yes'], subIo);
             if (code === 0) {
               pluginPlan.status = 'completed';
               if (!json) {
                 writeLine(io.stdout, `     ✓ Plugin ${pluginObj.label} installed/configured.`);
+                // Surface follow-up instructions printed by the installer
+                // (for example how to load a cloned plugin directory).
+                for (const line of getStdout().split(/\r?\n/)) {
+                  if (/^\s*(To |Run |Next)/i.test(line)) writeLine(io.stdout, `     ${line.trim()}`);
+                }
               }
             } else {
               pluginPlan.status = 'skipped';

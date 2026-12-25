@@ -200,6 +200,22 @@ export async function postJson(url, payload, timeoutMs, io, options = {}) {
   }
 }
 
+// HTTP header values must be ByteStrings. Control characters are folded to a
+// space and anything outside printable ASCII is percent-encoded as UTF-8, so a
+// non-ASCII label (for example a CJK device name) no longer makes fetch()
+// reject the whole request before it is sent.
+export function sanitizeHeaderValue(value, maxLength = 256) {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().toWellFormed();
+  let out = '';
+  for (const ch of cleaned) {
+    const piece = /^[\x20-\x7e]$/.test(ch) ? ch : encodeURIComponent(ch);
+    if (out.length + piece.length > maxLength) break;
+    out += piece;
+  }
+  return out.trim();
+}
+
 export function normalizeBaseUrl(input) {
   try {
     const parsed = new URL(input);

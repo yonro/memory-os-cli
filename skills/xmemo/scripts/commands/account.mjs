@@ -12,6 +12,7 @@ import {
   describeError,
 } from '../lib/api.mjs';
 
+import { flushJsonAndExit } from '../lib/document-stub.mjs';
 import { handleDream } from './dream.mjs';
 
 export async function handleAccount(ctx) {
@@ -39,20 +40,20 @@ export async function handleAccount(ctx) {
       const result = (data && typeof data.result === 'object' && data.result !== null) ? data.result : data;
 
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...(data?.operation ? { operation: data.operation } : {}),
           ...result,
           result,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       console.log('XMemo Account Overview:');
-      console.log(`- Memories: ${result.memories_total ?? 0} total (${result.memories_active ?? 0} active, ${result.memories_archived ?? 0} archived, ${result.memories_forgotten ?? 0} forgotten)`);
-      console.log(`- Active Agents: ${result.agents_active ?? 0}`);
-      console.log(`- Storage: ${result.storage_mb ?? 0} MB`);
-      console.log(`- Tokens (30d): ${result.tokens_30d ?? 0}`);
+      const field = (value) => sanitizeTerminalText(value ?? 0);
+      console.log(`- Memories: ${field(result.memories_total)} total (${field(result.memories_active)} active, ${field(result.memories_archived)} archived, ${field(result.memories_forgotten)} forgotten)`);
+      console.log(`- Active Agents: ${field(result.agents_active)}`);
+      console.log(`- Storage: ${field(result.storage_mb)} MB`);
+      console.log(`- Tokens (30d): ${field(result.tokens_30d)}`);
       process.exit(EXIT_CODE.SUCCESS);
     } catch (e) {
       console.error('Get overview failed:', describeError(e));
@@ -84,13 +85,12 @@ export async function handleAccount(ctx) {
       const result = (data && typeof data.result === 'object' && data.result !== null) ? data.result : data;
 
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...(data?.operation ? { operation: data.operation } : {}),
           ...result,
           result,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       const activityList = Array.isArray(result.activity) ? result.activity : [];
@@ -99,7 +99,7 @@ export async function handleAccount(ctx) {
         process.exit(EXIT_CODE.SUCCESS);
       }
 
-      const totalInfo = result.total !== undefined ? ` (total: ${result.total})` : '';
+      const totalInfo = result.total !== undefined ? ` (total: ${sanitizeTerminalText(result.total)})` : '';
       console.log(`XMemo Recent Activity (${activityList.length}${totalInfo}):`);
       activityList.forEach((item, idx) => {
         const ts = item.ts || '(unknown date)';
@@ -158,11 +158,10 @@ export async function handleAccount(ctx) {
       });
 
       if (options.json) {
-        console.log(safeJson({
+        return flushJsonAndExit({
           ok: true,
           ...data,
-        }));
-        process.exit(EXIT_CODE.SUCCESS);
+        }, EXIT_CODE.SUCCESS);
       }
 
       if ((data.total_count ?? 0) === 0 && (data.filtered_count ?? 0) === 0) {
@@ -171,7 +170,7 @@ export async function handleAccount(ctx) {
       }
 
       console.log('XMemo Memory Statistics:');
-      console.log(`- Total Memories: ${data.total_count ?? 0} (filtered: ${data.filtered_count ?? 0}, scanned: ${data.scanned_count ?? 0})`);
+      console.log(`- Total Memories: ${sanitizeTerminalText(data.total_count ?? 0)} (filtered: ${sanitizeTerminalText(data.filtered_count ?? 0)}, scanned: ${sanitizeTerminalText(data.scanned_count ?? 0)})`);
       if (data.latest_at) console.log(`- Latest Memory: ${sanitizeTerminalText(data.latest_at)}`);
       if (data.oldest_at) console.log(`- Oldest Memory: ${sanitizeTerminalText(data.oldest_at)}`);
       if (data.type_counts && Object.keys(data.type_counts).length > 0) {

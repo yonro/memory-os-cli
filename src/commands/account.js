@@ -223,7 +223,7 @@ async function runAccountServiceGet(command, pathName, args, io) {
       sideEffect: false,
       retry: 'bounded'
     });
-    const data = response?.data ?? response;
+    const data = response && typeof response === 'object' && Object.hasOwn(response, 'data') ? response.data : response;
     const meta = {
       ...(response?.meta ?? {}),
       ...(response?.etag ? { etag: response.etag } : {}),

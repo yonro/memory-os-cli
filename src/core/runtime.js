@@ -173,7 +173,7 @@ export async function spawnSafeProcess(command, args, io = {}, { stream = false,
       }
     });
     child.on('error', reject);
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       const outTail = stdoutDecoder.end();
       const errTail = stderrDecoder.end();
       if (outTail) {
@@ -184,7 +184,9 @@ export async function spawnSafeProcess(command, args, io = {}, { stream = false,
         stderr += errTail;
         if (stream) io?.stderr?.write?.(errTail);
       }
-      resolve({ code: code ?? 0, stdout, stderr });
+      // A child killed by a signal reports code === null; that is a failure,
+      // not a clean exit.
+      resolve({ code: code ?? (signal ? 1 : 0), stdout, stderr, ...(signal ? { signal } : {}) });
     });
   });
 }
@@ -400,6 +402,35 @@ export function stripJsonc(input) {
     i += 1;
   }
   return out;
+}
+
+function hasJsoncComments(input) {
+  let inString = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inString) {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '/' && (input[i + 1] === '/' || input[i + 1] === '*')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Rewriting a JSONC file through JSON.stringify drops its comments. Keep the
+// original next to it so that information is recoverable.
+export async function backupJsoncSource(filePath, existing) {
+  if (typeof existing !== 'string' || !hasJsoncComments(existing)) return null;
+  const backupPath = `${filePath}.bak`;
+  try {
+    await atomicWriteFile(backupPath, existing, { mode: 0o600 });
+    return backupPath;
+  } catch {
+    return null;
+  }
 }
 
 export function parseJsonConfig(content, configPath, { allowJsonc = false } = {}) {

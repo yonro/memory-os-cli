@@ -1,7 +1,7 @@
 import { hasFlag, optionValue, parseDurationMs, parseIntegerInRange } from '../core/args.js';
 import { DEFAULT_SERVICE_URL, AGENT_ID_ENV_VAR, AGENT_INSTANCE_ENV_VAR, DEVICE_ID_ENV_VAR, DEVICE_LABEL_ENV_VAR } from '../core/constants.js';
 import { readStoredCredential, resolveCredentialToken, resolveEnvironmentToken } from '../network/auth.js';
-import { baseUrlOption } from '../network/base-url.js';
+import { baseUrlOption, environmentBaseUrl } from '../network/base-url.js';
 import { assertServiceOrigin, createServiceClient } from './client.js';
 import { ServiceClientError } from './errors.js';
 import {
@@ -65,7 +65,7 @@ export function assertCredentialOrigin({ baseUrl, token, tokenSource, credential
       }
       return;
     }
-    const envBaseRaw = env.XMEMO_BASE_URL ?? env.XMEMO_URL ?? env.MEMORY_OS_BASE_URL ?? env.MEMORY_OS_URL ?? null;
+    const envBaseRaw = environmentBaseUrl(env);
     if (envBaseRaw) {
       let normalizedEnvBase;
       try {

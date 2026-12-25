@@ -77,8 +77,11 @@ function indentOfContent(line) {
 
 function findMcpServersSection(lines) {
   for (let i = 0; i < lines.length; i += 1) {
-    const clean = stripYamlLineComment(lines[i]).trimEnd();
-    const match = clean.match(/^(\s*)mcp_servers:\s*(.*)$/);
+    // A UTF-8 BOM or a quoted key must not hide an existing section, or a
+    // second top-level mcp_servers key would be appended (invalid YAML).
+    const raw = i === 0 ? lines[i].replace(/^\uFEFF/, '') : lines[i];
+    const clean = stripYamlLineComment(raw).trimEnd();
+    const match = clean.match(/^(\s*)(?:mcp_servers|"mcp_servers"|'mcp_servers'):\s*(.*)$/);
     if (match && match[1].length === 0) {
       return { index: i, trailing: match[2].trim() };
     }
@@ -200,7 +203,9 @@ export async function removeHermesMcpConfig(configPath, options = {}) {
   }
 
   if (!options.preview) {
-    const updated = result.lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd().replace(/\n/g, eol);
+    // removeFromLines already drops the blank lines that trailed the removed
+    // entry; blank-line runs elsewhere (for example in block scalars) are kept.
+    const updated = result.lines.join('\n').trimEnd().replace(/\n/g, eol);
     await atomicWriteFile(configPath, updated ? `${updated}${eol}` : '', { mode: 0o600, followSymlink: true });
   }
   return { removed: true };

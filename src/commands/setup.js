@@ -65,6 +65,11 @@ export async function setupCommand(args, io) {
 
   const positionalClientId = positionalClientArg(args, MCP_CLIENTS);
   const optionArgs = positionalClientId ? args.slice(1) : args;
+  if (positionalClientId && optionArgs[0] && !optionArgs[0].startsWith('-')) {
+    // A second client used to be dropped silently, reporting success for a
+    // client that was never configured.
+    throw new UsageError(`Setup accepts one client per run (got extra argument "${optionArgs[0]}"). Run the command once per client, or use --all.`);
+  }
   const baseUrl = assertServiceOrigin(baseUrlOption(optionArgs, io.env));
   const outputJson = hasFlag(optionArgs, '--json');
   const shortClientSetup = Boolean(positionalClientId);

@@ -2,6 +2,7 @@ import { MCP_SERVER_NAME } from '../../core/constants.js';
 import { UsageError } from '../../core/errors.js';
 import {
   atomicWriteFile,
+  backupJsoncSource,
   isPlainObject,
   parseJsonConfig,
   readTextIfExists
@@ -37,6 +38,7 @@ export async function removeCopilotMcpConfig(configPath, options = {}) {
   }
 
   if (!options.preview) {
+    await backupJsoncSource(configPath, existing);
     await atomicWriteFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600, followSymlink: true });
   }
   return { removed: true };
@@ -63,6 +65,7 @@ export async function mergeCopilotMcpConfig(configPath, proxyUrl, force = false)
   }
 
   parsed.mcpServers[MCP_SERVER_NAME] = copilotLocalProxyServerConfig(proxyUrl);
+  await backupJsoncSource(configPath, existing);
   await atomicWriteFile(configPath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600, followSymlink: true });
 }
 

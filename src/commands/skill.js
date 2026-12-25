@@ -183,7 +183,7 @@ export async function skillCommand(args, io) {
     return await skillRemove(optionArgs, io);
   }
   if (subcommand === 'update') {
-    return await skillInstall([...optionArgs, '--force'], io);
+    return await skillInstall(hasFlag(optionArgs, '--force') ? optionArgs : [...optionArgs, '--force'], io);
   }
 
   throw new UsageError(`Unknown skill command: ${subcommand}`);
@@ -214,7 +214,9 @@ export async function skillInstall(args, io) {
   }
 
   // Explicit directory path passed via --dir or offline source via --from
-  if (options.dir || options.from) {
+  // (--from combined with --client/--all keeps the client routing below, which
+  // handles a local source itself.)
+  if (options.dir || (options.from && !options.client && !options.all)) {
     return await directorySkillInstall(options, cwd, io);
   }
 

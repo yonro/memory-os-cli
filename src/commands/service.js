@@ -503,8 +503,13 @@ async function memoryRestore(args, io, context) {
       sideEffect: true
     });
   } catch (error) {
-    if ((error.httpStatus === 404 || error.httpStatus === 405 || error.code === 'CONTRACT_REQUIRED') &&
-        !(error?.data?.error?.code === 'MEMORY_NOT_FOUND' || /Memory .* not found/i.test(error?.message))) {
+    // Only a missing route means "this service has no REST restore". A 404
+    // for the memory itself must surface as NOT_FOUND with its request ID.
+    const routeCode = typeof error?.serviceCode === 'string' ? error.serviceCode.toLowerCase() : '';
+    const genericNotFound = !routeCode && /^(?:not found|http 404)$/i.test(String(error?.message ?? '').trim());
+    const routeMissing = error.httpStatus === 405
+      || (error.httpStatus === 404 && (routeCode === 'route_not_found' || routeCode === 'endpoint_retired' || genericNotFound));
+    if (routeMissing) {
       throw new ServiceClientError('REST restore endpoint is unavailable on this service. Restore is available through MCP restore_memory.', {
         code: 'REST_RESTORE_UNAVAILABLE',
         httpStatus: error.httpStatus,
@@ -673,8 +678,10 @@ async function memoryList(args, io, context) {
     };
   }
 
-  // Branch 2: Standard single page when no client filters (--query, --filter, --type)
-  if (!filterText && !typeFilter) {
+  // Branch 2: Standard single page when no client filters (--query, --filter, --type).
+  // --project needs the segment-boundary filter (projects/demo must not match
+  // projects/demo2), so it always takes the client-side scan below.
+  if (!filterText && !typeFilter && !projectArg) {
     if (typedPrefix === null) {
       const page = await fetchPageAdaptive({ offset }, limit);
       const unified = page.memories.map((item) => unifyMemoryItem(item, { score: null }));
@@ -768,27 +775,16 @@ async function memoryList(args, io, context) {
   }
 
   // Branch 3: Client-side scan (for client filters or path normalization fallback)
-  if (exactPath) {
-    const page = await fetchPageAdaptive({ path_prefix: typedPrefix ?? undefined, offset }, limit);
-    const filtered = page.memories.filter((item) => matchesItem(item));
-    const unified = filtered.map((item) => unifyMemoryItem(item, { score: null }));
-    const responseData = {
-      total: unified.length,
-      memories: unified,
-      items: unified
-    };
-    for (let i = 0; i < unified.length; i += 1) {
-      responseData[i] = unified[i];
-    }
-    return {
-      data: responseData,
-      meta: { warnings, nextCursor: null }
-    };
-  }
-
   let effectiveServerPrefix = null;
   let serverPrefixWorked = false;
-  if (typedPrefix !== null && (filterText || typeFilter)) {
+  if (exactPath) {
+    // The prefix is sent verbatim; the scan below still pages through every
+    // server page, so matches beyond the first page are not dropped.
+    if (typedPrefix !== null) {
+      effectiveServerPrefix = typedPrefix;
+      serverPrefixWorked = true;
+    }
+  } else if (typedPrefix !== null && (filterText || typeFilter || projectArg)) {
     const variants = buildServerPrefixVariants(typedPrefix);
     for (const variant of variants) {
       const probe = await fetchPageAdaptive({ path_prefix: variant, offset: 0 }, 100);
@@ -818,7 +814,9 @@ async function memoryList(args, io, context) {
     for (const item of mems) {
       if (matchesItem(item)) matched.push(item);
     }
-    if (matched.length >= offset + limit || mems.length < page.limitUsed) break;
+    // Stop one match past the requested window, so nextCursor can tell the
+    // caller that more matches exist.
+    if (matched.length > offset + limit || mems.length < page.limitUsed) break;
     scanOffset += mems.length;
   }
 
@@ -932,7 +930,7 @@ async function memorySearch(args, io, context) {
       ...timeFilters
     })
   });
-  const data = response?.data ?? response;
+  const data = response?.data ?? null;
   const items = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : Array.isArray(data?.items) ? data.items : [];
   const expandDocuments = hasFlag(args, '--expand-documents') || optionalBooleanInput(input, 'expand_documents') === true;
   await processDocumentStubs(items, {
@@ -999,7 +997,7 @@ async function contextRecall(args, io, context) {
   delete body['temporal-axis-mode'];
   delete body['query-mode'];
   const response = await context.client.request({ method: 'POST', path: '/api/v1/recall/context', body, sideEffect: false, retry: 'bounded' });
-  const data = response?.data ?? response;
+  const data = response?.data ?? null;
   const items = Array.isArray(data?.items) ? data.items : Array.isArray(data?.memories) ? data.memories : [];
   const expandDocuments = hasFlag(args, '--expand-documents') || optionalBooleanInput(input, 'expand_documents') === true;
   await processDocumentStubs(items, {
@@ -1194,7 +1192,9 @@ async function runServiceCommand(command, args, io, handler, validate = null) {
     if (validate) await validate(args, io);
     const context = await serviceContext(args, io);
     const response = await handler(args, io, context);
-    const data = response?.data ?? response;
+    // A 204/empty body yields `data: null`; that must stay null instead of
+    // falling back to the transport wrapper (status, headers, ...).
+    const data = response && typeof response === 'object' && Object.hasOwn(response, 'data') ? response.data : response;
     const etag = response?.meta?.etag ?? response?.etag;
     const requestId = response?.meta?.requestId ?? response?.requestId;
     const idempotencyReplayed = response?.meta?.idempotencyReplayed ?? (response?.idempotencyReplayed || undefined);

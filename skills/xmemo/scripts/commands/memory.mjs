@@ -1,6 +1,6 @@
 import { EXIT_CODE, exitCodeForError, REST_ROUTES } from '../lib/core.mjs';
 import { printMemoryResults } from '../lib/auth-state.mjs';
-import { processDocumentStubs, flushJsonAndExit } from '../lib/document-stub.mjs';
+import { processDocumentStubs, flushJsonAndExit, flushTextAndExit } from '../lib/document-stub.mjs';
 import {
   makeHttpRequest, parseJsonResponse, extractRequestId, extractId,
   resolveRestFailure, outputRestError, handleRestError, outputJsonFailure,
@@ -174,8 +174,7 @@ export async function handleMemory(ctx) {
       }
 
       console.log(`Memory: ${sanitizeTerminalText(projected.id)} | Path: ${sanitizeTerminalText(projected.path || '(unknown)')} | Version: ${sanitizeTerminalText(projected.version ?? '(unknown)')}${projected.truncated ? ' [truncated]' : ''}`);
-      console.log(`Content: ${options.compact ? formatMemoryContent(projected.content, true) : sanitizeTerminalText(projected.content)}`);
-      process.exit(EXIT_CODE.SUCCESS);
+      return flushTextAndExit(`Content: ${options.compact ? formatMemoryContent(projected.content, true) : sanitizeTerminalText(projected.content)}`, EXIT_CODE.SUCCESS);
     } catch (e) {
       console.error('Read memory failed:', describeError(e));
       process.exit(exitCodeForError(e));
